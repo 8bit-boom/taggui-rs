@@ -207,6 +207,7 @@ fn edit_dialog_ui(ctx: &egui::Context, app: &mut crate::app::TagGuiApp, state: &
     if !state.edit_open {
         return;
     }
+    let mut close = false;
     egui::Window::new(if state.editing_index.is_some() {
         "Edit Tag Preset"
     } else {
@@ -214,7 +215,7 @@ fn edit_dialog_ui(ctx: &egui::Context, app: &mut crate::app::TagGuiApp, state: &
     })
     .collapsible(false)
     .resizable(false)
-    .open(&mut state.edit_open)
+    .open(&mut close)
     .show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.label("Name");
@@ -248,6 +249,9 @@ fn edit_dialog_ui(ctx: &egui::Context, app: &mut crate::app::TagGuiApp, state: &
             }
         });
     });
+    if close {
+        state.edit_open = false;
+    }
 }
 
 fn confirmations_ui(

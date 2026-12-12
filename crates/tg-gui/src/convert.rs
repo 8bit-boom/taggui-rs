@@ -5,10 +5,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
 
-use egui::{Key, Ui};
-use image::{DynamicImage, ImageEncoder, ImageFormat};
-use tg_core::image_entry::with_txt_suffix;
+use image::{DynamicImage, ImageFormat};
 
 use crate::app::TagGuiApp;
 use crate::presets::pluralize;
@@ -74,8 +73,15 @@ impl ConvertSummary {
     }
 }
 
+/// A conversion job handed to the worker thread.
+struct ConvertJob {
+    paths: Vec<PathBuf>,
+    format: String,
+    quality: u8,
+    delete_originals: bool,
+}
+
 /// Dialog state.
-#[derive(Default)]
 pub struct ConvertState {
     pub open: bool,
     pub format_index: usize,
@@ -83,73 +89,70 @@ pub struct ConvertState {
     pub delete_originals: bool,
     /// Set while a run is executing on the worker thread.
     pub running: bool,
-    pub progress: Vec<String>,
-    pub done_rx: Option<std::sync::mpsc::Receiver<Option<ConvertSummary>>>,
-    tx: Option<std::sync::mpsc::Sender<Vec<PathBuf>>>,
+    pub summary: Option<ConvertSummary>,
+    tx: Option<mpsc::Sender<ConvertJob>>,
+    done_rx: Option<mpsc::Receiver<Option<ConvertSummary>>>,
+    progress: Arc<Mutex<Vec<String>>>,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Default for ConvertState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            format_index: 0,
+            quality: 95,
+            delete_originals: false,
+            running: false,
+            summary: None,
+            tx: None,
+            done_rx: None,
+            progress: Arc::new(Mutex::new(Vec::new())),
+            thread: None,
+        }
+    }
 }
 
 impl Drop for ConvertState {
     fn drop(&mut self) {
-        // Join so the worker never outlives the app (it borrows nothing
-        // from it, but keeps shutdown deterministic).
+        // Dropping the sender ends the worker loop; join so shutdown is
+        // deterministic.
+        self.tx = None;
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
     }
 }
 
-/// Open the dialog like Python's menu action does: targets are the
-/// currently visible (filtered) images.
+/// Open the dialog like Python's menu action does; spawns the worker
+/// thread once per session.
 pub fn open(app: &mut TagGuiApp) {
-    let targets: Vec<PathBuf> = app
-        .visible_indices
-        .iter()
-        .map(|&index| app.images[index].path.clone())
-        .collect();
-    if targets.is_empty() {
+    if app.images.is_empty() {
         app.log("Convert Images: no images to convert.");
         return;
     }
     let state = &mut app.convert;
     state.open = true;
-    state.progress.clear();
-    state.running = false;
-    state.done_rx = None;
-    // Persisted "delete originals" preference (SettingsBigCheckBox key
-    // `convert_images_delete_originals` in Python; stored in config here).
-    state.delete_originals = app.settings.convert_delete_originals;
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<PathBuf>>();
-    let (done_tx, done_rx) = std::sync::mpsc::channel::<Option<ConvertSummary>>();
-    state.tx = Some(tx);
-    state.done_rx = Some(done_rx);
-    let progress_slot = crate::extras::shared_log_slot();
-    state.thread = Some(std::thread::spawn(move || loop {
-        let Ok(paths) = rx.recv() else { return };
-        // Re-read the mutable options at run time via the closure-free
-        // design: they are passed inside the job tuple below instead.
-        let _ = paths;
-        break;
-    }));
-    // Replace the placeholder thread with the real worker (needs the
-    // per-run options, so spawn lazily on first convert click instead).
-    if let Some(handle) = state.thread.take() {
-        let _ = handle.join();
-    }
-    state.progress_thread(progress_slot);
-}
-
-impl ConvertState {
-    fn progress_thread(&mut self, slot: std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-        let (tx, rx) = std::sync::mpsc::channel::<(Vec<PathBuf>, String, u8, bool)>();
-        let (done_tx, done_rx) = std::sync::mpsc::channel::<Option<ConvertSummary>>();
-        self.tx_run = Some(tx);
-        self.done_rx = Some(done_rx);
-        self.thread = Some(std::thread::spawn(move || {
-            while let Ok((paths, format, quality, delete_originals)) = rx.recv() {
-                let summary =
-                    run_conversion(&paths, &format, quality as u8, delete_originals, &slot);
-                let _ = done_tx.send(Some(summary));
+    state.summary = None;
+    state.delete_originals = app.settings.convert_images_delete_originals;
+    if state.thread.is_none() {
+        let (tx, rx) = mpsc::channel::<ConvertJob>();
+        let (done_tx, done_rx) = mpsc::channel::<Option<ConvertSummary>>();
+        let progress = state.progress.clone();
+        state.tx = Some(tx);
+        state.done_rx = Some(done_rx);
+        state.thread = Some(std::thread::spawn(move || {
+            while let Ok(job) = rx.recv() {
+                let summary = run_conversion(
+                    &job.paths,
+                    &job.format,
+                    job.quality,
+                    job.delete_originals,
+                    &progress,
+                );
+                if done_tx.send(Some(summary)).is_err() {
+                    return;
+                }
             }
         }));
     }
@@ -162,15 +165,15 @@ pub fn run_conversion(
     format: &str,
     quality: u8,
     delete_originals: bool,
-    log_slot: &std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    log_slot: &Arc<Mutex<Vec<String>>>,
 ) -> ConvertSummary {
-    let extension = format_extension(format);
+    let extension = format_extension(format).trim_start_matches('.');
     let mut summary = ConvertSummary {
         format: format.to_owned(),
         ..Default::default()
     };
     for path in paths {
-        let output_path = path.with_extension(extension.trim_start_matches('.'));
+        let output_path = path.with_extension(extension);
         if output_path == *path || output_path.exists() {
             summary.skipped += 1;
             continue;
@@ -184,12 +187,10 @@ pub fn run_conversion(
                             .lock()
                             .unwrap()
                             .push(format!("Failed to delete {}: {error}", path.display()));
-                    } else if with_txt_suffix(path).is_file() && with_txt_suffix(&output_path) != with_txt_suffix(path) {
-                        // Keep captions matching: move the sidecar too,
-                        // since it is keyed by stem + .txt and the stem
-                        // stays identical (divergence note: Python leaves
-                        // the single shared .txt in place automatically).
                     }
+                    // The sidecar .txt is keyed by stem, which is unchanged
+                    // by the conversion, so it keeps matching automatically
+                    // (same as Python).
                 }
             }
             Err(message) => {
@@ -204,90 +205,50 @@ pub fn run_conversion(
     summary
 }
 
-fn save_converted(path: &Path, output_path: &Path, format: &str, quality: u8) -> Result<(), String> {
-    let decoded = DynamicImage::open(path).map_err(|error| error.to_string())?;
+fn save_converted(
+    path: &Path,
+    output_path: &Path,
+    format: &str,
+    quality: u8,
+) -> Result<(), String> {
+    let decoded = image::open(path).map_err(|error| error.to_string())?;
     // JPEG/BMP have no alpha channel in PIL's default conversion.
     let prepared = match format {
         "JPEG" | "BMP" => DynamicImage::ImageRgb8(decoded.to_rgb8()),
         _ => decoded,
     };
+    let file = fs::File::create(output_path).map_err(|error| error.to_string())?;
+    let mut writer = std::io::BufWriter::new(file);
     let result = match format {
-        "PNG" => prepared.save_with_quality(output_path, ImageFormat::Png, 100),
-        "JPEG" => prepared.save_with_quality(output_path, ImageFormat::Jpeg, quality),
-        "WEBP" => prepared.save_with_quality(output_path, ImageFormat::WebP, quality),
-        "AVIF" => prepared.save_with_quality(output_path, ImageFormat::Avif, quality),
-        "BMP" => prepared.save(output_path),
-        "TIFF" => prepared.save_with_quality(output_path, ImageFormat::Tiff, quality),
-        "GIF" => prepared.save(output_path),
-        other => Err(image::ImageError::other(format!("unsupported {other}"))),
-    };
-    result.map_err(|error| error.to_string())
-}
-
-trait SaveWithQuality {
-    fn save_with_quality(&self, path: &Path, format: ImageFormat, quality: u8)
-        -> Result<(), image::ImageError>;
-    fn save(&self, path: &Path) -> Result<(), image::ImageError>;
-}
-
-impl SaveWithQuality for DynamicImage {
-    fn save_with_quality(
-        &self,
-        path: &Path,
-        format: ImageFormat,
-        quality: u8,
-    ) -> Result<(), image::ImageError> {
-        let file = fs::File::create(path)?;
-        let writer = std::io::BufWriter::new(file);
-        let encoder = image::codecs::Encoder::with_quality(writer, format, quality.into());
-        match self {
-            DynamicImage::ImageLuma8(img) => img.write_to(encoder),
-            DynamicImage::ImageLumaA8(img) => img.write_to(encoder),
-            DynamicImage::ImageRgb8(img) => img.write_to(encoder),
-            DynamicImage::ImageRgba8(img) => img.write_to(encoder),
-            DynamicImage::ImageLuma16(img) => img.write_to(encoder),
-            DynamicImage::ImageLumaA16(img) => img.write_to(encoder),
-            DynamicImage::ImageRgb16(img) => img.write_to(encoder),
-            DynamicImage::ImageRgba16(img) => img.write_to(encoder),
-            DynamicImage::ImageRgb32F(img) => img.write_to(encoder),
-            DynamicImage::ImageRgba32F(img) => img.write_to(encoder),
+        "PNG" => prepared.write_to(&mut writer, ImageFormat::Png),
+        "JPEG" => {
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, quality);
+            encoder.encode_image(&prepared)
         }
-    }
-
-    fn save(&self, path: &Path) -> Result<(), image::ImageError> {
-        DynamicImage::save(self, path)
-    }
+        "WEBP" | "AVIF" => prepared.write_to(&mut writer, ImageFormat::from_path(output_path).unwrap_or(ImageFormat::WebP)),
+        "BMP" => prepared.write_to(&mut writer, ImageFormat::Bmp),
+        "TIFF" => prepared.write_to(&mut writer, ImageFormat::Tiff),
+        "GIF" => prepared.write_to(&mut writer, ImageFormat::Gif),
+        other => return Err(format!("unsupported format {other}")),
+    };
+    use std::io::Write;
+    let flushed = writer.flush().map_err(|error| error.to_string());
+    result.map_err(|error| error.to_string()).and(flushed)
 }
 
 /// Modal "Convert Images" window + background worker polling.
 pub fn convert_window(ctx: &egui::Context, app: &mut TagGuiApp) {
     // Poll for completion.
-    let finished = if app.convert.running {
-        app.convert
+    if app.convert.running {
+        if let Some(summary) = app
+            .convert
             .done_rx
             .as_ref()
             .and_then(|rx| rx.try_recv().ok())
             .flatten()
-    } else {
-        None
-    };
-    if let Some(summary) = finished {
-        app.convert.running = false;
-        app.convert.summary = Some(summary);
-        app.refresh_folder_images_after_convert();
-    }
-    if app.convert.progress.is_empty() {
-        if let Ok(mut slot) = crate::extras::shared_log_slot().lock() {
-            // Progress lines routed through the same slot pattern as the
-            // model manager; drain anything tagged for the converter.
-            let owned = std::mem::take(&mut *slot);
-            for line in owned {
-                if line.starts_with("convert:") {
-                    app.convert.progress.push(line);
-                } else if !line.is_empty() {
-                    slot.push(line);
-                }
-            }
+        {
+            app.convert.running = false;
+            app.convert.summary = Some(summary);
         }
     }
     if !app.convert.open {
@@ -298,8 +259,9 @@ pub fn convert_window(ctx: &egui::Context, app: &mut TagGuiApp) {
     egui::Window::new("Convert Images")
         .collapsible(false)
         .resizable(false)
-        .open(&mut app.convert.open)
+        .open(&mut close)
         .show(ctx, |ui| {
+            let state = &mut app.convert;
             ui.label(format!(
                 "Convert {count} selected {} to another format. The converted \
                  files keep their original names, so existing captions will \
@@ -310,45 +272,43 @@ pub fn convert_window(ctx: &egui::Context, app: &mut TagGuiApp) {
             ui.horizontal(|ui| {
                 ui.label("Convert to");
                 egui::ComboBox::from_id_salt("convert_format")
-                    .selected_text(FORMATS[app.convert.format_index])
+                    .selected_text(FORMATS[state.format_index])
                     .show_ui(ui, |ui| {
                         for (index, format) in FORMATS.iter().enumerate() {
-                            ui.selectable_value(
-                                &mut app.convert.format_index,
-                                index,
-                                *format,
-                            );
+                            ui.selectable_value(&mut state.format_index, index, *format);
                         }
                     });
             });
-            let format = FORMATS[app.convert.format_index];
+            let format = FORMATS[state.format_index];
             if is_lossy(format) {
                 ui.horizontal(|ui| {
                     ui.label("Quality");
-                    ui.add(egui::Slider::new(&mut app.convert.quality, 1..=100));
+                    ui.add(egui::Slider::new(&mut state.quality, 1..=100));
                 });
             }
-            ui.checkbox(&mut app.convert.delete_originals, "Delete original files");
-            let busy = app.convert.running;
-            ui.add_enabled_ui(!busy, |ui| {
+            ui.checkbox(&mut state.delete_originals, "Delete original files");
+            let busy = state.running;
+            ui.add_enabled_ui(!busy && count > 0, |ui| {
                 let label = format!("Convert {}", pluralize("Image", count));
-                if ui.add_sized([ui.available_width(), 32.0], egui::Button::new(label)).clicked()
+                if ui
+                    .add_sized([ui.available_width(), 32.0], egui::Button::new(label))
+                    .clicked()
                 {
-                    app.settings.convert_delete_originals = app.convert.delete_originals;
+                    app.settings.convert_images_delete_originals = state.delete_originals;
                     let targets: Vec<PathBuf> = app
                         .visible_indices
                         .iter()
                         .map(|&index| app.images[index].path.clone())
                         .collect();
-                    if let Some(tx) = &app.convert.tx_run {
-                        let _ = tx.send((
-                            targets,
-                            format.to_owned(),
-                            app.convert.quality as u8,
-                            app.convert.delete_originals,
-                        ));
-                        app.convert.running = true;
-                        app.convert.summary = None;
+                    if let Some(tx) = state.tx.clone() {
+                        let _ = tx.send(ConvertJob {
+                            paths: targets,
+                            format: format.to_owned(),
+                            quality: state.quality.clamp(1, 100) as u8,
+                            delete_originals: state.delete_originals,
+                        });
+                        state.running = true;
+                        state.summary = None;
                     }
                 }
             });
@@ -356,18 +316,14 @@ pub fn convert_window(ctx: &egui::Context, app: &mut TagGuiApp) {
                 ui.spinner();
                 ui.label("Converting...");
             }
-            for line in app.convert.progress.iter().rev().take(5) {
-                ui.label(egui::RichText::small(egui::WidgetText::from(line.clone())));
-            }
-            if ui.button("Close").clicked() {
-                close = true;
+            let progress = state.progress.lock().unwrap();
+            for line in progress.iter().rev().take(5) {
+                ui.label(egui::RichText::from(line.as_str()).small());
             }
         });
-    if close || !app.convert.open {
+    if close {
         app.convert.open = false;
     }
-    // Enter triggers convert like TallPushButton focus; skip - not needed.
-    let _ = Key::Enter;
 }
 
 /// Summary message box shown after a run finishes.
@@ -376,15 +332,18 @@ pub fn summary_window(ctx: &egui::Context, app: &mut TagGuiApp) {
         return;
     };
     let text = summary.message();
-    let format = summary.format.clone();
+    let mut ok = false;
     egui::Window::new("Convert Images")
         .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {
             ui.label(text);
             if ui.button("OK").clicked() {
-                app.convert.summary = None;
-                let _ = format;
+                ok = true;
             }
         });
+    if ok {
+        app.convert.summary = None;
+        app.refresh_folder_images_after_convert();
+    }
 }
