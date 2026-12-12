@@ -128,6 +128,15 @@ pub struct TagGuiApp {
     pub download_repo_files: Vec<String>,
     pub download_fetching: bool,
     pub extras: crate::extras::ExtrasState,
+    /// Tag presets dock state (new/edit/delete dialogs).
+    pub presets: crate::presets::PresetsState,
+    /// Name of the currently loaded captioning profile ("" = none).
+    pub active_profile: String,
+    pub profile_name_input: String,
+    pub profile_save_prompt_open: bool,
+    /// Two-step overwrite confirmation for profile saving.
+    pub profile_overwrite_ok: bool,
+    pub profile_delete_confirm: bool,
 }
 
 impl TagGuiApp {

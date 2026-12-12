@@ -32,6 +32,14 @@ impl CaptionPosition {
     }
 }
 
+impl CaptionPosition {
+    /// Lenient parse used when restoring saved profiles: unknown or
+    /// missing values fall back to `None` instead of failing.
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        s.parse().ok()
+    }
+}
+
 impl std::str::FromStr for CaptionPosition {
     type Err = ();
 

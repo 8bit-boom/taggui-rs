@@ -26,6 +26,9 @@ pub struct Settings {
     pub saved_filters: std::collections::BTreeMap<String, String>,
     /// Tag presets: reusable tag lists applied to images.
     pub tag_presets: Vec<TagPreset>,
+    /// Saved captioning profiles, keyed by name (Python stores these as a
+    /// JSON blob in QSettings; here they live in config.toml).
+    pub caption_profiles: std::collections::BTreeMap<String, CaptionSettings>,
     /// Directory where downloaded captioning models are stored.
     pub models_directory_path: String,
 }
@@ -34,6 +37,59 @@ pub struct Settings {
 pub struct TagPreset {
     pub name: String,
     pub tags: Vec<String>,
+}
+
+/// A saved snapshot of the Auto-Captioner form ("caption profile"),
+/// ported from the dict returned by `auto_captioner.py::get_caption_settings`.
+/// Stored per-profile in `Settings::caption_profiles`; every field has a
+/// default so older/incomplete files still load (Python's
+/// `apply_caption_settings` keeps current values for missing keys).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptionSettings {
+    pub backend: String,
+    pub api_base_url: String,
+    pub api_key: String,
+    pub api_model_name: String,
+    pub prompt: String,
+    pub batch_size: usize,
+    pub max_tokens: u32,
+    pub do_sample: bool,
+    pub temperature: f64,
+    pub test_run_count: usize,
+    pub caption_position: String,
+    pub local_model_path: String,
+    pub local_mmproj_path: String,
+    pub local_gpu_layers: i32,
+    pub wd_model_path: String,
+    pub wd_min_probability: f32,
+    pub wd_max_tags: usize,
+    pub wd_tags_to_exclude: String,
+}
+
+impl Default for CaptionSettings {
+    fn default() -> Self {
+        Self {
+            backend: String::from("remote"),
+            api_base_url: String::from("http://127.0.0.1:8000/v1"),
+            api_key: String::new(),
+            api_model_name: String::new(),
+            prompt: String::from("Describe this image in detail."),
+            batch_size: 4,
+            max_tokens: 300,
+            do_sample: false,
+            temperature: 0.7,
+            test_run_count: 0,
+            caption_position: String::from("Insert after last tag"),
+            local_model_path: String::new(),
+            local_mmproj_path: String::new(),
+            local_gpu_layers: 0,
+            wd_model_path: String::new(),
+            wd_min_probability: 0.35,
+            wd_max_tags: 30,
+            wd_tags_to_exclude: String::new(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -50,6 +106,7 @@ impl Default for Settings {
             danbooru_tags_csv_path: String::new(),
             saved_filters: std::collections::BTreeMap::new(),
             tag_presets: Vec::new(),
+            caption_profiles: std::collections::BTreeMap::new(),
             models_directory_path: String::new(),
         }
     }
