@@ -31,6 +31,15 @@ pub struct Settings {
     pub caption_profiles: std::collections::BTreeMap<String, CaptionSettings>,
     /// Directory where downloaded captioning models are stored.
     pub models_directory_path: String,
+    /// Sampling knobs for caption generation (Python's advanced-captioning
+    /// settings; the remote/local backends pass them straight through).
+    pub top_k: u32,
+    pub top_p: f64,
+    pub repetition_penalty: f64,
+    /// Persisted "Delete original files" checkbox in the Convert Images
+    /// dialog (Python `SettingsBigCheckBox` key
+    /// `convert_images_delete_originals`).
+    pub convert_images_delete_originals: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108,6 +117,10 @@ impl Default for Settings {
             tag_presets: Vec::new(),
             caption_profiles: std::collections::BTreeMap::new(),
             models_directory_path: String::new(),
+            top_k: 50,
+            top_p: 1.0,
+            repetition_penalty: 1.0,
+            convert_images_delete_originals: false,
         }
     }
 }
