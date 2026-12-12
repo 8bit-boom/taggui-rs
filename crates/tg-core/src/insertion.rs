@@ -81,8 +81,16 @@ pub fn insert_tags(
     }
     let length = existing.len();
     match mode {
-        TagInsertMode::Top => new_tags.iter().cloned().chain(existing.iter().cloned()).collect(),
-        TagInsertMode::Bottom => existing.iter().cloned().chain(new_tags.iter().cloned()).collect(),
+        TagInsertMode::Top => new_tags
+            .iter()
+            .cloned()
+            .chain(existing.iter().cloned())
+            .collect(),
+        TagInsertMode::Bottom => existing
+            .iter()
+            .cloned()
+            .chain(new_tags.iter().cloned())
+            .collect(),
         TagInsertMode::AtIndex => {
             let position = clamp_index(index, length);
             let mut result = existing[..position].to_vec();
@@ -105,7 +113,11 @@ pub fn insert_tags(
             rows.dedup();
             let Some(&first) = rows.first() else {
                 // No usable anchor: append rather than guess a position.
-                return existing.iter().cloned().chain(new_tags.iter().cloned()).collect();
+                return existing
+                    .iter()
+                    .cloned()
+                    .chain(new_tags.iter().cloned())
+                    .collect();
             };
             let last = *rows.last().unwrap();
             match mode {
@@ -122,8 +134,7 @@ pub fn insert_tags(
                     result
                 }
                 _ => {
-                    let row_set: std::collections::HashSet<usize> =
-                        rows.iter().copied().collect();
+                    let row_set: std::collections::HashSet<usize> = rows.iter().copied().collect();
                     let kept: Vec<String> = existing
                         .iter()
                         .enumerate()
@@ -188,17 +199,32 @@ mod tests {
     fn top_and_bottom() {
         let existing = tags(&["a", "b"]);
         let added = tags(&["x"]);
-        assert_eq!(insert_tags(&existing, &added, TagInsertMode::Top, 0, None), tags(&["x", "a", "b"]));
-        assert_eq!(insert_tags(&existing, &added, TagInsertMode::Bottom, 0, None), tags(&["a", "b", "x"]));
+        assert_eq!(
+            insert_tags(&existing, &added, TagInsertMode::Top, 0, None),
+            tags(&["x", "a", "b"])
+        );
+        assert_eq!(
+            insert_tags(&existing, &added, TagInsertMode::Bottom, 0, None),
+            tags(&["a", "b", "x"])
+        );
     }
 
     #[test]
     fn at_index_clamps() {
         let existing = tags(&["a", "b", "c"]);
         let added = tags(&["x"]);
-        assert_eq!(insert_tags(&existing, &added, TagInsertMode::AtIndex, -5, None), tags(&["x", "a", "b", "c"]));
-        assert_eq!(insert_tags(&existing, &added, TagInsertMode::AtIndex, 1, None), tags(&["a", "x", "b", "c"]));
-        assert_eq!(insert_tags(&existing, &added, TagInsertMode::AtIndex, 99, None), tags(&["a", "b", "c", "x"]));
+        assert_eq!(
+            insert_tags(&existing, &added, TagInsertMode::AtIndex, -5, None),
+            tags(&["x", "a", "b", "c"])
+        );
+        assert_eq!(
+            insert_tags(&existing, &added, TagInsertMode::AtIndex, 1, None),
+            tags(&["a", "x", "b", "c"])
+        );
+        assert_eq!(
+            insert_tags(&existing, &added, TagInsertMode::AtIndex, 99, None),
+            tags(&["a", "b", "c", "x"])
+        );
     }
 
     #[test]
@@ -206,20 +232,44 @@ mod tests {
         let existing = tags(&["a", "b", "c", "d"]);
         let added = tags(&["x"]);
         assert_eq!(
-            insert_tags(&existing, &added, TagInsertMode::BeforeSelected, 0, Some(&[2])),
+            insert_tags(
+                &existing,
+                &added,
+                TagInsertMode::BeforeSelected,
+                0,
+                Some(&[2])
+            ),
             tags(&["a", "b", "x", "c", "d"])
         );
         assert_eq!(
-            insert_tags(&existing, &added, TagInsertMode::AfterSelected, 0, Some(&[2])),
+            insert_tags(
+                &existing,
+                &added,
+                TagInsertMode::AfterSelected,
+                0,
+                Some(&[2])
+            ),
             tags(&["a", "b", "c", "x", "d"])
         );
         assert_eq!(
-            insert_tags(&existing, &added, TagInsertMode::ReplaceSelected, 0, Some(&[1, 3])),
+            insert_tags(
+                &existing,
+                &added,
+                TagInsertMode::ReplaceSelected,
+                0,
+                Some(&[1, 3])
+            ),
             tags(&["a", "x", "c"])
         );
         // Out-of-range rows ignored; empty selection falls back to bottom.
         assert_eq!(
-            insert_tags(&existing, &added, TagInsertMode::BeforeSelected, 0, Some(&[99])),
+            insert_tags(
+                &existing,
+                &added,
+                TagInsertMode::BeforeSelected,
+                0,
+                Some(&[99])
+            ),
             tags(&["a", "b", "c", "d", "x"])
         );
     }
@@ -227,7 +277,10 @@ mod tests {
     #[test]
     fn empty_new_tags_returns_existing() {
         let existing = tags(&["a"]);
-        assert_eq!(insert_tags(&existing, &[], TagInsertMode::Top, 0, None), existing);
+        assert_eq!(
+            insert_tags(&existing, &[], TagInsertMode::Top, 0, None),
+            existing
+        );
     }
 
     #[test]

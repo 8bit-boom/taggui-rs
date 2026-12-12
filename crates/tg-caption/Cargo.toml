@@ -11,11 +11,10 @@ repository.workspace = true
 # C build; requires a CUDA toolkit / Vulkan SDK respectively. The
 # default build is CPU-only. The build script reports the compiled
 # backend to the GUI as TG_GPU_BACKEND.
-cuda = ["llama-cpp-2/cuda"]
-vulkan = ["llama-cpp-2/vulkan"]
+cuda = ["llama-cpp-sys-2/cuda"]
+vulkan = ["llama-cpp-sys-2/vulkan"]
 
 [dependencies]
-tg-core.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror.workspace = true
@@ -30,7 +29,10 @@ reqwest = { version = "0.12", default-features = false, features = [
 # Local GGUF captioning (llama.cpp with the multimodal mtmd interface).
 # The C sources are built with cmake at compile time; enable this
 # crate's `cuda`/`vulkan` features (or install.bat does it for you when
-# it finds the toolchain) for GPU support.
+# it finds the toolchain) for GPU support. local.rs uses the raw
+# llama-cpp-sys-2 bindings; the high-level llama-cpp-2 wrapper is kept
+# only to guarantee the `mtmd` feature is enabled on the sys crate
+# (its bindings expose the mtmd_* API used by local.rs).
 llama-cpp-2 = { version = "0.1.161", features = ["mtmd"] }
 llama-cpp-sys-2 = "0.1.161"
 ort = { version = "2.0.0-rc.15", features = ["download-binaries", "ndarray"] }

@@ -3,6 +3,7 @@
 mod app;
 mod extras;
 mod panels;
+mod presets;
 
 use tg_core::settings::{default_config_path, Settings};
 

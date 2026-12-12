@@ -201,6 +201,12 @@ impl TagGuiApp {
             download_repo_files: Vec::new(),
             download_fetching: false,
             extras: crate::extras::ExtrasState::default(),
+            presets: crate::presets::PresetsState::default(),
+            active_profile: String::new(),
+            profile_name_input: String::new(),
+            profile_save_prompt_open: false,
+            profile_overwrite_ok: false,
+            profile_delete_confirm: false,
         };
         app.setup_gpu();
         app
@@ -1089,6 +1095,7 @@ impl eframe::App for TagGuiApp {
         super::panels::top_bar(ctx, self);
         let mut extras = std::mem::take(&mut self.extras);
         super::extras::saved_filters_ui(ctx, self, &mut extras);
+        super::presets::presets_panel(ctx, self);
         super::panels::image_list(ctx, self);
         super::panels::viewer(ctx, self);
         super::panels::tag_editor(ctx, self);

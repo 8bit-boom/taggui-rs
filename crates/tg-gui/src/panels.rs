@@ -185,6 +185,7 @@ pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
         .default_width(340.0)
         .show(ctx, |ui| {
             ui.heading("Auto-Captioner");
+            crate::presets::profiles_row(ui, app);
             // GPU status line.
             let build_backend = tg_caption::gpu::gpu_backend();
             let nvidia_count = app.gpus.iter().filter(|gpu| gpu.is_nvidia).count();

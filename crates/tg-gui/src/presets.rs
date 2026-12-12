@@ -203,11 +203,7 @@ fn write_image_tags(app: &mut crate::app::TagGuiApp, index: usize, tags: Vec<Str
 }
 
 /// `EditTagPresetDialog` as an egui modal window.
-fn edit_dialog_ui(
-    ctx: &egui::Context,
-    app: &mut crate::app::TagGuiApp,
-    state: &mut PresetsState,
-) {
+fn edit_dialog_ui(ctx: &egui::Context, app: &mut crate::app::TagGuiApp, state: &mut PresetsState) {
     if !state.edit_open {
         return;
     }
@@ -330,8 +326,7 @@ pub fn profiles_row(ui: &mut Ui, app: &mut crate::app::TagGuiApp) {
             ui.horizontal(|ui| {
                 ui.label("Profile name");
                 ui.add(
-                    egui::TextEdit::singleline(&mut app.profile_name_input)
-                        .desired_width(120.0),
+                    egui::TextEdit::singleline(&mut app.profile_name_input).desired_width(120.0),
                 );
                 if ui.button("OK").clicked() {
                     let name = app.profile_name_input.trim().to_string();
@@ -428,9 +423,8 @@ pub fn apply_caption_settings(app: &mut crate::app::TagGuiApp, saved: &CaptionSe
     app.do_sample = saved.do_sample;
     app.temperature = saved.temperature;
     app.test_run_count = saved.test_run_count;
-    app.caption_position =
-        tg_core::tags::CaptionPosition::from_str_opt(&saved.caption_position)
-            .unwrap_or(app.caption_position);
+    app.caption_position = tg_core::tags::CaptionPosition::from_str_opt(&saved.caption_position)
+        .unwrap_or(app.caption_position);
     app.local_model_path = saved.local_model_path.clone();
     app.local_mmproj_path = saved.local_mmproj_path.clone();
     app.local_gpu_layers = saved.local_gpu_layers;
