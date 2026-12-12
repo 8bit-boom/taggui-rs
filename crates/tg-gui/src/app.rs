@@ -137,6 +137,8 @@ pub struct TagGuiApp {
     /// Two-step overwrite confirmation for profile saving.
     pub profile_overwrite_ok: bool,
     pub profile_delete_confirm: bool,
+    /// Compare Prompts dialog state.
+    pub compare: crate::compare::CompareState,
     /// Convert Images dialog state.
     pub convert: crate::convert::ConvertState,
 }
@@ -210,6 +212,7 @@ impl TagGuiApp {
             profile_overwrite_ok: false,
             profile_delete_confirm: false,
             convert: crate::convert::ConvertState::default(),
+            compare: crate::compare::CompareState::default(),
         };
         app.setup_gpu();
         app
@@ -337,7 +340,10 @@ impl TagGuiApp {
                 self.viewer_image = None;
                 self.selected = None;
                 self.apply_filter();
-                self.log(format!("Converted: reloaded {count} images from {}", folder.display()));
+                self.log(format!(
+                    "Converted: reloaded {count} images from {}",
+                    folder.display()
+                ));
                 let requests: Vec<(usize, PathBuf)> = (0..self.images.len())
                     .map(|index| (index, self.images[index].path.clone()))
                     .collect();
@@ -785,7 +791,7 @@ impl TagGuiApp {
         });
     }
 
-    fn generation_params(&self) -> GenerationParams {
+    pub fn generation_params(&self) -> GenerationParams {
         GenerationParams {
             max_tokens: self.max_tokens,
             do_sample: self.do_sample,
@@ -1147,6 +1153,7 @@ impl eframe::App for TagGuiApp {
         self.extras = extras;
         super::convert::convert_window(ctx, self);
         super::convert::summary_window(ctx, self);
+        super::compare::window(ctx, self);
     }
 
     fn on_exit(&mut self, _glow: Option<&eframe::glow::Context>) {

@@ -195,10 +195,10 @@ pub fn run_conversion(
             }
             Err(message) => {
                 summary.failed += 1;
-                log_slot
-                    .lock()
-                    .unwrap()
-                    .push(format!("Failed to convert {} to {format}: {message}", path.display()));
+                log_slot.lock().unwrap().push(format!(
+                    "Failed to convert {} to {format}: {message}",
+                    path.display()
+                ));
             }
         }
     }
@@ -222,10 +222,14 @@ fn save_converted(
     let result = match format {
         "PNG" => prepared.write_to(&mut writer, ImageFormat::Png),
         "JPEG" => {
-            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, quality);
+            let mut encoder =
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, quality);
             encoder.encode_image(&prepared)
         }
-        "WEBP" | "AVIF" => prepared.write_to(&mut writer, ImageFormat::from_path(output_path).unwrap_or(ImageFormat::WebP)),
+        "WEBP" | "AVIF" => prepared.write_to(
+            &mut writer,
+            ImageFormat::from_path(output_path).unwrap_or(ImageFormat::WebP),
+        ),
         "BMP" => prepared.write_to(&mut writer, ImageFormat::Bmp),
         "TIFF" => prepared.write_to(&mut writer, ImageFormat::Tiff),
         "GIF" => prepared.write_to(&mut writer, ImageFormat::Gif),

@@ -1,6 +1,7 @@
 //! taggui-rs entry point: loads settings and starts the eframe app.
 
 mod app;
+mod compare;
 mod convert;
 mod extras;
 mod panels;

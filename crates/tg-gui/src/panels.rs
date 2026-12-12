@@ -17,6 +17,9 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
             if ui.button("Convert Images...").clicked() {
                 crate::convert::open(app);
             }
+            if ui.button("Compare Prompts...").clicked() {
+                crate::compare::open(app);
+            }
             let filter_response = ui.add(
                 egui::TextEdit::singleline(&mut app.filter_text)
                     .hint_text("Filter images (e.g. tags:>3 AND ext:png)")
