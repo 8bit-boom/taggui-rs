@@ -14,6 +14,12 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
                     app.open_folder(folder);
                 }
             }
+            if ui.button("Convert Images...").clicked() {
+                crate::convert::open(app);
+            }
+            if ui.button("Compare Prompts...").clicked() {
+                crate::compare::open(app);
+            }
             let filter_response = ui.add(
                 egui::TextEdit::singleline(&mut app.filter_text)
                     .hint_text("Filter images (e.g. tags:>3 AND ext:png)")
@@ -185,6 +191,7 @@ pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
         .default_width(340.0)
         .show(ctx, |ui| {
             ui.heading("Auto-Captioner");
+            crate::presets::profiles_row(ui, app);
             // GPU status line.
             let build_backend = tg_caption::gpu::gpu_backend();
             let nvidia_count = app.gpus.iter().filter(|gpu| gpu.is_nvidia).count();

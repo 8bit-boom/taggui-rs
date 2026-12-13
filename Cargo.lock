@@ -4475,7 +4475,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "tg-core",
  "thiserror 2.0.21",
 ]
 

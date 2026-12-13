@@ -128,6 +128,19 @@ pub struct TagGuiApp {
     pub download_repo_files: Vec<String>,
     pub download_fetching: bool,
     pub extras: crate::extras::ExtrasState,
+    /// Tag presets dock state (new/edit/delete dialogs).
+    pub presets: crate::presets::PresetsState,
+    /// Name of the currently loaded captioning profile ("" = none).
+    pub active_profile: String,
+    pub profile_name_input: String,
+    pub profile_save_prompt_open: bool,
+    /// Two-step overwrite confirmation for profile saving.
+    pub profile_overwrite_ok: bool,
+    pub profile_delete_confirm: bool,
+    /// Compare Prompts dialog state.
+    pub compare: crate::compare::CompareState,
+    /// Convert Images dialog state.
+    pub convert: crate::convert::ConvertState,
 }
 
 impl TagGuiApp {
@@ -192,6 +205,14 @@ impl TagGuiApp {
             download_repo_files: Vec::new(),
             download_fetching: false,
             extras: crate::extras::ExtrasState::default(),
+            presets: crate::presets::PresetsState::default(),
+            active_profile: String::new(),
+            profile_name_input: String::new(),
+            profile_save_prompt_open: false,
+            profile_overwrite_ok: false,
+            profile_delete_confirm: false,
+            convert: crate::convert::ConvertState::default(),
+            compare: crate::compare::CompareState::default(),
         };
         app.setup_gpu();
         app
@@ -290,6 +311,45 @@ impl TagGuiApp {
                 *self.thumbnail_requests.lock().unwrap() = requests.into_iter().collect();
             }
             Err(error) => self.log(format!("Failed to open folder: {error}")),
+        }
+    }
+
+    /// Rescan the current folder after a Convert Images run so the new
+    /// files appear (and deleted originals disappear), preserving unsaved
+    /// edits by flushing them to their sidecars first.
+    pub fn refresh_folder_images_after_convert(&mut self) {
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        for image in &self.images {
+            let _ = tg_core::sidecar::write_tags(
+                &image.path,
+                &image.tags,
+                &self.settings.effective_tag_separator(),
+            );
+        }
+        match tg_core::scan_directory(
+            &folder,
+            &self.settings.image_list_file_formats,
+            &self.settings.effective_tag_separator(),
+        ) {
+            Ok(images) => {
+                let count = images.len();
+                self.images = images;
+                self.thumbnails.clear();
+                self.viewer_image = None;
+                self.selected = None;
+                self.apply_filter();
+                self.log(format!(
+                    "Converted: reloaded {count} images from {}",
+                    folder.display()
+                ));
+                let requests: Vec<(usize, PathBuf)> = (0..self.images.len())
+                    .map(|index| (index, self.images[index].path.clone()))
+                    .collect();
+                *self.thumbnail_requests.lock().unwrap() = requests.into_iter().collect();
+            }
+            Err(error) => self.log(format!("Failed to reload folder: {error}")),
         }
     }
 
@@ -731,14 +791,14 @@ impl TagGuiApp {
         });
     }
 
-    fn generation_params(&self) -> GenerationParams {
+    pub fn generation_params(&self) -> GenerationParams {
         GenerationParams {
             max_tokens: self.max_tokens,
             do_sample: self.do_sample,
             temperature: self.temperature,
-            top_k: 50,
-            top_p: 1.0,
-            repetition_penalty: 1.0,
+            top_k: self.settings.top_k,
+            top_p: self.settings.top_p,
+            repetition_penalty: self.settings.repetition_penalty,
         }
     }
 
@@ -790,9 +850,9 @@ impl TagGuiApp {
             max_tokens: self.max_tokens,
             do_sample: self.do_sample,
             temperature: self.temperature,
-            top_k: 50,
-            top_p: 1.0,
-            repetition_penalty: 1.0,
+            top_k: self.settings.top_k,
+            top_p: self.settings.top_p,
+            repetition_penalty: self.settings.repetition_penalty,
         });
         let cancel = self.caption_cancel.clone();
         let total = self.caption_total.clone();
@@ -1080,6 +1140,7 @@ impl eframe::App for TagGuiApp {
         super::panels::top_bar(ctx, self);
         let mut extras = std::mem::take(&mut self.extras);
         super::extras::saved_filters_ui(ctx, self, &mut extras);
+        super::presets::presets_panel(ctx, self);
         super::panels::image_list(ctx, self);
         super::panels::viewer(ctx, self);
         super::panels::tag_editor(ctx, self);
@@ -1090,6 +1151,9 @@ impl eframe::App for TagGuiApp {
         let mut extras = std::mem::take(&mut self.extras);
         super::extras::extras_panel(ctx, self, &mut extras);
         self.extras = extras;
+        super::convert::convert_window(ctx, self);
+        super::convert::summary_window(ctx, self);
+        super::compare::window(ctx, self);
     }
 
     fn on_exit(&mut self, _glow: Option<&eframe::glow::Context>) {
