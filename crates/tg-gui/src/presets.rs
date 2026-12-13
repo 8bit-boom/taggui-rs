@@ -195,7 +195,7 @@ pub fn remove_preset_tags(app: &mut crate::app::TagGuiApp, tags: &[String], targ
     ));
 }
 
-fn write_image_tags(app: &mut crate::app::TagGuiApp, index: usize, tags: Vec<String>) {
+pub fn write_image_tags(app: &mut crate::app::TagGuiApp, index: usize, tags: Vec<String>) {
     let separator = app.settings.effective_tag_separator();
     if tags != app.images[index].tags {
         let _ = tg_core::sidecar::write_tags(&app.images[index].path, &tags, &separator);

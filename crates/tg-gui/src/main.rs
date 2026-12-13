@@ -6,6 +6,8 @@ mod convert;
 mod extras;
 mod panels;
 mod presets;
+mod settings_dialog;
+mod tag_list;
 
 use tg_core::settings::{default_config_path, Settings};
 

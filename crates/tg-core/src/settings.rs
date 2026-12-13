@@ -21,6 +21,8 @@ pub struct Settings {
     pub image_list_image_width: u32,
     pub autocomplete_tags: bool,
     pub font_size: u32,
+    /// UI scale in percent (50-300), the Python `ui_scale_percent`.
+    pub ui_scale_percent: u32,
     pub danbooru_tags_csv_path: String,
     /// Saved image-list filters, name -> filter text.
     pub saved_filters: std::collections::BTreeMap<String, String>,
@@ -114,6 +116,7 @@ impl Default for Settings {
             image_list_image_width: 200,
             autocomplete_tags: true,
             font_size: 16,
+            ui_scale_percent: 100,
             danbooru_tags_csv_path: String::new(),
             saved_filters: std::collections::BTreeMap::new(),
             tag_presets: Vec::new(),
@@ -132,6 +135,11 @@ impl Settings {
     /// an appended space when `insert_space_after_tag_separator` is set
     /// (Python's `get_tag_separator`).
     pub fn effective_tag_separator(&self) -> String {
+        // The settings dialog accepts `\n` for a newline separator (stored
+        // as a real newline; no trailing space is added then).
+        if self.tag_separator == "\\n" || self.tag_separator == "\n" {
+            return String::from("\n");
+        }
         let mut separator = self.tag_separator.clone();
         if self.insert_space_after_tag_separator {
             separator.push(' ');
@@ -200,5 +208,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let loaded = Settings::load(&dir.path().join("nope.toml")).unwrap();
         assert_eq!(loaded, Settings::default());
+    }
+
+    #[test]
+    fn newline_separator_has_no_space() {
+        let settings = Settings {
+            tag_separator: String::from("\\n"),
+            ..Default::default()
+        };
+        assert_eq!(settings.effective_tag_separator(), "\n");
+        assert_eq!(Settings::default().effective_tag_separator(), ", ");
     }
 }

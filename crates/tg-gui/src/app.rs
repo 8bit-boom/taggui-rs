@@ -68,6 +68,12 @@ pub struct TagGuiApp {
     pub select_anchor: Option<usize>,
     /// Image list shown as a thumbnail grid instead of a single column.
     pub grid_view: bool,
+    pub settings_open: bool,
+    /// Lazily-built CLIP tokenizer for the editor's token counter.
+    pub token_counter: Option<tg_core::filter::TokenCounter>,
+    pub tag_list: crate::tag_list::TagListState,
+    /// `(font_size, ui_scale_percent)` last applied to the egui context.
+    pub applied_appearance: Option<(u32, u32)>,
     /// Filter text as typed; `filter_parsed` is the parsed result.
     pub filter_text: String,
     pub filter_parsed: Option<Filter>,
@@ -165,6 +171,10 @@ impl TagGuiApp {
             multi_selected: Default::default(),
             select_anchor: None,
             grid_view: false,
+            settings_open: false,
+            token_counter: None,
+            tag_list: Default::default(),
+            applied_appearance: None,
             filter_text: String::new(),
             filter_parsed: None,
             tag_edit_text: String::new(),
@@ -472,6 +482,7 @@ impl TagGuiApp {
         // Save any pending edit for the outgoing selection first.
         self.commit_tag_edit();
         self.selected = Some(index);
+        self.tag_list.selected_rows.clear();
         self.tag_edit_text = self.images[index]
             .tags
             .join(&self.settings.effective_tag_separator());
@@ -1229,6 +1240,7 @@ fn take_repo_files() -> Vec<(String, Vec<String>)> {
 
 impl eframe::App for TagGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        super::settings_dialog::apply_appearance(ctx, self);
         self.handle_shortcuts(ctx);
         self.poll_background(ctx);
         if self.caption_running {
@@ -1238,6 +1250,7 @@ impl eframe::App for TagGuiApp {
         super::panels::top_bar(ctx, self);
         let mut extras = std::mem::take(&mut self.extras);
         super::extras::saved_filters_ui(ctx, self, &mut extras);
+        self.extras = extras;
         super::presets::presets_panel(ctx, self);
         super::panels::image_list(ctx, self);
         super::panels::viewer(ctx, self);
@@ -1252,6 +1265,7 @@ impl eframe::App for TagGuiApp {
         super::convert::convert_window(ctx, self);
         super::convert::summary_window(ctx, self);
         super::compare::window(ctx, self);
+        super::settings_dialog::settings_window(ctx, self);
     }
 
     fn on_exit(&mut self, _glow: Option<&eframe::glow::Context>) {

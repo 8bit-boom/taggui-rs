@@ -14,6 +14,9 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
                     app.open_folder(folder);
                 }
             }
+            if ui.button("Settings...").clicked() {
+                app.settings_open = true;
+            }
             if ui.button("Convert Images...").clicked() {
                 crate::convert::open(app);
             }
@@ -228,11 +231,28 @@ pub fn tag_editor(ctx: &egui::Context, app: &mut TagGuiApp) {
                 app.commit_tag_edit();
             }
             ui.separator();
+            crate::tag_list::tag_list_ui(ui, app);
+            ui.separator();
             let tag_count = app
                 .selected
                 .and_then(|index| app.images.get(index))
                 .map(|image| image.tags.len())
                 .unwrap_or(0);
+            if app.token_counter.is_none() {
+                app.token_counter = tg_core::filter::TokenCounter::bundled().ok();
+            }
+            if let (Some(counter), Some(index)) = (&app.token_counter, app.selected) {
+                let caption = app.images[index]
+                    .tags
+                    .join(&app.settings.effective_tag_separator());
+                let tokens = counter.token_count(&caption);
+                let text = format!("{tokens} / {} tokens", tg_core::stats::MAX_TOKEN_COUNT);
+                if tokens > tg_core::stats::MAX_TOKEN_COUNT {
+                    ui.colored_label(Color32::from_rgb(220, 80, 60), text);
+                } else {
+                    ui.label(text);
+                }
+            }
             ui.label(format!(
                 "{tag_count} tags - saved to the .txt sidecar \
                 on every change. Up/Down switches images, Ctrl+Z undoes."
@@ -336,6 +356,41 @@ fn remote_api_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     });
 }
 
+/// One-click sampling presets, ported from
+/// `auto_captioning/generation_presets.py` (the parameters this app
+/// exposes; `min_new_tokens`/`num_beams`/`no_repeat_ngram_size` are
+/// transformers-only).
+struct GenerationPreset {
+    name: &'static str,
+    hint: &'static str,
+    max_tokens: u32,
+    temperature: f64,
+    top_k: u32,
+    top_p: f64,
+    repetition_penalty: f64,
+}
+
+const GENERATION_PRESETS: [GenerationPreset; 2] = [
+    GenerationPreset {
+        name: "Qwen3-VL / Qwen3.5",
+        hint: "Qwen's recommended sampling; generous token budget so a <think> block doesn't truncate the caption",
+        max_tokens: 512,
+        temperature: 0.7,
+        top_k: 20,
+        top_p: 0.8,
+        repetition_penalty: 1.0,
+    },
+    GenerationPreset {
+        name: "JoyCaption",
+        hint: "Direct captioner: smaller budget, mild repetition penalty",
+        max_tokens: 300,
+        temperature: 0.6,
+        top_k: 50,
+        top_p: 0.9,
+        repetition_penalty: 1.1,
+    },
+];
+
 fn generation_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     ui.label("Prompt");
     ui.add(egui::TextEdit::multiline(&mut app.caption_prompt).desired_rows(3));
@@ -352,6 +407,41 @@ fn generation_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             .range(0.0..=2.0)
             .speed(0.01),
     );
+    ui.end_row();
+    ui.label("Top-k");
+    ui.add(egui::DragValue::new(&mut app.settings.top_k).range(0..=1000));
+    ui.end_row();
+    ui.label("Top-p");
+    ui.add(
+        egui::DragValue::new(&mut app.settings.top_p)
+            .range(0.0..=1.0)
+            .speed(0.01),
+    );
+    ui.end_row();
+    ui.label("Repetition penalty");
+    ui.add(
+        egui::DragValue::new(&mut app.settings.repetition_penalty)
+            .range(0.5..=2.0)
+            .speed(0.01),
+    );
+    ui.end_row();
+    ui.label("Preset");
+    ui.horizontal(|ui| {
+        for preset in GENERATION_PRESETS {
+            if ui
+                .small_button(preset.name)
+                .on_hover_text(preset.hint)
+                .clicked()
+            {
+                app.max_tokens = preset.max_tokens;
+                app.do_sample = true;
+                app.temperature = preset.temperature;
+                app.settings.top_k = preset.top_k;
+                app.settings.top_p = preset.top_p;
+                app.settings.repetition_penalty = preset.repetition_penalty;
+            }
+        }
+    });
     ui.end_row();
     ui.label("Skip tagged images");
     ui.checkbox(

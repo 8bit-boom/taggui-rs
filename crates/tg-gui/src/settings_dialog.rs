@@ -1,0 +1,113 @@
+//! Settings window, port of `dialogs/settings_dialog.py`. Changes apply
+//! immediately (font size / UI scale are egui-side, so no restart needed,
+//! unlike Qt) and persist to `config.toml` on exit and on close.
+
+use crate::app::TagGuiApp;
+
+/// Apply the persisted font size and UI scale to the egui context. Cheap
+/// no-op when nothing changed since the last call.
+pub fn apply_appearance(ctx: &egui::Context, app: &mut TagGuiApp) {
+    let key = (app.settings.font_size, app.settings.ui_scale_percent);
+    if app.applied_appearance == Some(key) {
+        return;
+    }
+    app.applied_appearance = Some(key);
+    ctx.set_zoom_factor(app.settings.ui_scale_percent.clamp(50, 300) as f32 / 100.0);
+    // Python's default is 16 pt; egui's default body is 12.5 px.
+    let body = app.settings.font_size.clamp(8, 48) as f32 * (12.5 / 16.0);
+    ctx.style_mut(|style| {
+        use egui::TextStyle::*;
+        for (text_style, scale) in [
+            (Small, 0.75),
+            (Body, 1.0),
+            (Button, 1.0),
+            (Monospace, 1.0),
+            (Heading, 1.5),
+        ] {
+            if let Some(font) = style.text_styles.get_mut(&text_style) {
+                font.size = body * scale;
+            }
+        }
+    });
+}
+
+pub fn settings_window(ctx: &egui::Context, app: &mut TagGuiApp) {
+    if !app.settings_open {
+        return;
+    }
+    let mut open = true;
+    let mut csv_changed = false;
+    egui::Window::new("Settings")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            egui::Grid::new("settings_grid")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    let settings = &mut app.settings;
+                    ui.label("Font size (pt)");
+                    ui.add(egui::DragValue::new(&mut settings.font_size).range(8..=48));
+                    ui.end_row();
+                    ui.label("UI scale (%)");
+                    ui.add(egui::DragValue::new(&mut settings.ui_scale_percent).range(50..=300));
+                    ui.end_row();
+                    ui.label("File types to show in image list");
+                    ui.text_edit_singleline(&mut settings.image_list_file_formats);
+                    ui.end_row();
+                    ui.label("Image width in image list (px)");
+                    ui.add(
+                        egui::DragValue::new(&mut settings.image_list_image_width).range(16..=2000),
+                    );
+                    ui.end_row();
+                    ui.label("Tag separator (\\n for newline)");
+                    ui.text_edit_singleline(&mut settings.tag_separator);
+                    ui.end_row();
+                    ui.label("Insert space after tag separator");
+                    ui.checkbox(&mut settings.insert_space_after_tag_separator, "");
+                    ui.end_row();
+                    ui.label("Show tag autocomplete suggestions");
+                    ui.checkbox(&mut settings.autocomplete_tags, "");
+                    ui.end_row();
+                    ui.label("Auto-captioning models directory");
+                    ui.horizontal(|ui| {
+                        ui.text_edit_singleline(&mut settings.models_directory_path);
+                        if ui.button("Browse...").clicked() {
+                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                settings.models_directory_path = dir.display().to_string();
+                            }
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Danbooru tag autocomplete CSV");
+                    ui.horizontal(|ui| {
+                        csv_changed |= ui
+                            .text_edit_singleline(&mut settings.danbooru_tags_csv_path)
+                            .changed();
+                        if ui.button("Browse...").clicked() {
+                            if let Some(file) = rfd::FileDialog::new()
+                                .add_filter("CSV", &["csv"])
+                                .pick_file()
+                            {
+                                settings.danbooru_tags_csv_path = file.display().to_string();
+                                csv_changed = true;
+                            }
+                        }
+                    });
+                    ui.end_row();
+                });
+            ui.small(
+                "The tag separator and image-list file types apply the next \
+                 time a folder is opened.",
+            );
+        });
+    if csv_changed {
+        app.extras.autocomplete_loaded = false;
+        app.extras.autocomplete = None;
+    }
+    if !open {
+        app.settings_open = false;
+        let _ = app.settings.save(&tg_core::settings::default_config_path());
+    }
+}

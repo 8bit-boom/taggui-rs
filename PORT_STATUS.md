@@ -69,6 +69,25 @@ Legend: **done** | partial | deferred | n/a (not applicable)
   Shift-click range) are done. Tag presets and Compare Prompts act on the
   whole selection.
 
+## Added after auditing against the Python fork (FORK_NOTES.md)
+
+| Python feature | Status | Notes |
+|---|---|---|
+| Autocomplete: dataset tags first, with counts | **done** | `stats::merged_suggestions`, tested; works without a Danbooru CSV too |
+| Export Dataset dialog (CSV/JSON/JSONL/tag frequency/file list, scope) | **done** | `tg-core::export`, unit-tested against Python writer output |
+| Dataset Statistics details (token distribution, duplicate captions, aspect buckets, formats, size, copy report) | **done** | `stats::compute_detailed` |
+| Skip images that already have tags | **done** | Also saved in captioning profiles |
+| Settings dialog (font size, UI scale, file types, separator incl. `\n`, autocomplete, models dir, Danbooru CSV) | **done** | Applies live (no restart needed) |
+| Generation presets (Qwen / JoyCaption) + top-k/top-p/repetition penalty UI | **done** | Only the params this app exposes |
+| Tag list editor: select, delete, reorder, insertion mode + index, multi-image add | **done** | Up/Down buttons instead of drag-and-drop |
+| Token counter in the tag editor | **done** | |
+| Captioning acts on the multi-selection | **done** | Falls back to filtered images with a single selection |
+
 ## Remaining gaps
 
-- Autocomplete most-used counts
+- **Model Chains** (named multi-step captioning passes) - not ported
+- **AI Compare** (judge-LLM ranking of prompt/preset candidates, Unsloth detection) - not ported
+- **Per-model settings snapshots** (switching model restores that model's settings) - not ported; profiles cover the manual case
+- **Load presets**, **Unload Model**, **multi-GPU parallel**, **torch.compile / KV-cache / attention picker / pixel budget** - n/a or transformers-specific
+- Autocomplete uses prefix matching; Python's `QCompleter` default is also prefix matching, so no gap
+- Drag-and-drop tag reordering, View > Reset Window Layout
