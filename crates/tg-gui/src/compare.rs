@@ -88,6 +88,10 @@ fn start_next_run(app: &mut TagGuiApp) {
         app.compare.prompt_b.clone()
     };
     let targets = sample_indices(app, app.compare.image_count);
+    let prompts = app.image_prompts(
+        &targets.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+        &prompt,
+    );
     let cancel = app.compare.cancel.clone();
     let backend = app.backend;
     let api_base_url = app.api_base_url.clone();
@@ -132,7 +136,7 @@ fn start_next_run(app: &mut TagGuiApp) {
                 let sender = sender.clone();
                 let config = config.clone();
                 let params = params.clone();
-                let prompt = prompt.clone();
+                let prompts = prompts.clone();
                 let handle = thread::spawn(move || loop {
                     if cancel.load(Ordering::Relaxed) {
                         return;
@@ -140,6 +144,7 @@ fn start_next_run(app: &mut TagGuiApp) {
                     let Some((index, path)) = queue.lock().unwrap().pop_front() else {
                         return;
                     };
+                    let prompt = prompts.get(&index).cloned().unwrap_or_default();
                     let outcome =
                         match tg_caption::client::caption_image(&config, &path, &prompt, &params) {
                             Ok(caption) => CompareOutcome::Caption(caption),
@@ -166,7 +171,7 @@ fn start_next_run(app: &mut TagGuiApp) {
                 tg_caption::local::run_local_captioning(
                     targets,
                     &config,
-                    &prompt,
+                    &|index| prompts.get(&index).cloned().unwrap_or_default(),
                     &params,
                     &cancel,
                     |progress| {

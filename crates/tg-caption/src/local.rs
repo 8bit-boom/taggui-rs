@@ -294,7 +294,7 @@ unsafe fn caption_single(
 pub fn run_local_captioning(
     jobs: Vec<(usize, PathBuf)>,
     config: &LocalModelConfig,
-    prompt: &str,
+    prompt: &dyn Fn(usize) -> String,
     params: &crate::client::GenerationParams,
     cancel: &AtomicBool,
     mut send: impl FnMut(LocalProgress),
@@ -367,7 +367,7 @@ pub fn run_local_captioning(
                 lctx,
                 mtmd,
                 &image_path,
-                prompt,
+                &prompt(index),
                 params,
                 cancel,
                 n_batch,

@@ -81,11 +81,12 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Generation presets (Qwen / JoyCaption) + top-k/top-p/repetition penalty UI | **done** | Only the params this app exposes |
 | Tag list editor: select, delete, reorder, insertion mode + index, multi-image add | **done** | Up/Down buttons instead of drag-and-drop |
 | Token counter in the tag editor | **done** | |
+| Prompt template variables `{tags}` `{name}` `{folder}`/`{directory}` (escapable) | **done** | `tg-core::prompt_vars`; applied per image in remote, local and compare runs |
+| Model Chains (save/load/delete, add/remove/reorder steps, run) | **done** | Steps are full captioning-settings snapshots; runner reuses the normal captioning runs and restores the form afterwards. A step that fails for every image stops the chain (Python asks) |
 | Captioning acts on the multi-selection | **done** | Falls back to filtered images with a single selection |
 
 ## Remaining gaps
 
-- **Model Chains** (named multi-step captioning passes) - not ported
 - **AI Compare** (judge-LLM ranking of prompt/preset candidates, Unsloth detection) - not ported
 - **Per-model settings snapshots** (switching model restores that model's settings) - not ported; profiles cover the manual case
 - **Load presets**, **Unload Model**, **multi-GPU parallel**, **torch.compile / KV-cache / attention picker / pixel budget** - n/a or transformers-specific

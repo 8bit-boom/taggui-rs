@@ -28,7 +28,7 @@ JoyCaption GGUFs) with GPU offload; WD taggers run via ONNX Runtime.
 The transformers-only features (SageAttention, bitsandbytes,
 safetensors checkpoints) stay in the Python app by design.
 
-Not yet ported: model chains, AI Compare, per-model settings snapshots (see PORT_STATUS.md).
+Not yet ported: AI Compare, per-model settings snapshots (see PORT_STATUS.md).
 
 ### Windows build requirements (handled by install.bat)
 

@@ -69,6 +69,10 @@ pub struct TagGuiApp {
     /// Image list shown as a thumbnail grid instead of a single column.
     pub grid_view: bool,
     pub settings_open: bool,
+    pub chains: crate::chains::ChainState,
+    pub chain_save_prompt: bool,
+    /// When set, captioning runs over exactly these images (model chains).
+    pub caption_targets_override: Option<Vec<usize>>,
     /// Lazily-built CLIP tokenizer for the editor's token counter.
     pub token_counter: Option<tg_core::filter::TokenCounter>,
     pub tag_list: crate::tag_list::TagListState,
@@ -172,6 +176,9 @@ impl TagGuiApp {
             select_anchor: None,
             grid_view: false,
             settings_open: false,
+            chains: Default::default(),
+            chain_save_prompt: false,
+            caption_targets_override: None,
             token_counter: None,
             tag_list: Default::default(),
             applied_appearance: None,
@@ -734,7 +741,32 @@ impl TagGuiApp {
     /// Images a captioning run covers: the multi-selection if there is
     /// one, otherwise the visible (filtered) images; optionally without
     /// those that already have tags.
+    /// Per-image prompts with `{tags}`/`{name}`/`{folder}` substituted.
+    pub fn image_prompts(
+        &self,
+        indices: &[usize],
+        template: &str,
+    ) -> Arc<std::collections::HashMap<usize, String>> {
+        Arc::new(
+            indices
+                .iter()
+                .map(|&index| {
+                    let image = &self.images[index];
+                    let prompt = tg_core::prompt_vars::replace_template_variables(
+                        template,
+                        &image.tags,
+                        &image.path,
+                    );
+                    (index, prompt)
+                })
+                .collect(),
+        )
+    }
+
     pub fn caption_targets(&self) -> Vec<usize> {
+        if let Some(targets) = &self.caption_targets_override {
+            return targets.clone();
+        }
         let base: Vec<usize> = if self.multi_selected.len() > 1 {
             self.visible_indices
                 .iter()
@@ -863,11 +895,9 @@ impl TagGuiApp {
             n_threads: 0,
         };
         let params = self.generation_params();
-        let prompt = self.caption_prompt.clone();
-        let separator_for_results = self.settings.effective_tag_separator();
-        let _ = separator_for_results;
-        let targets: Vec<(usize, PathBuf)> = self
-            .caption_targets()
+        let target_indices = self.caption_targets();
+        let prompts = self.image_prompts(&target_indices, &self.caption_prompt);
+        let targets: Vec<(usize, PathBuf)> = target_indices
             .into_iter()
             .map(|index| (index, self.images[index].path.clone()))
             .collect();
@@ -883,7 +913,7 @@ impl TagGuiApp {
             local::run_local_captioning(
                 targets,
                 &config,
-                &prompt,
+                &|index| prompts.get(&index).cloned().unwrap_or_default(),
                 &params,
                 &cancel,
                 |progress: LocalProgress| {
@@ -950,6 +980,7 @@ impl TagGuiApp {
             ));
         }
         self.caption_target_count = targets.len();
+        let prompts = self.image_prompts(&targets, &self.caption_prompt);
         let items: Vec<(usize, PathBuf)> = targets
             .into_iter()
             .map(|index| (index, self.images[index].path.clone()))
@@ -965,7 +996,6 @@ impl TagGuiApp {
         });
         let cancel = self.caption_cancel.clone();
         let total = self.caption_total.clone();
-        let prompt = self.caption_prompt.clone();
         let batch_size = self.batch_size.clamp(1, 64);
         for _ in 0..batch_size {
             let queue = queue.clone();
@@ -974,7 +1004,7 @@ impl TagGuiApp {
             let sender = sender.clone();
             let config = config.clone();
             let params = params.clone();
-            let prompt = prompt.clone();
+            let prompts = prompts.clone();
             thread::spawn(move || loop {
                 if cancel.load(Ordering::Relaxed) {
                     return;
@@ -983,6 +1013,7 @@ impl TagGuiApp {
                     return;
                 };
                 let started = std::time::Instant::now();
+                let prompt = prompts.get(&index).cloned().unwrap_or_default();
                 let result = caption_image(&config, &path, &prompt, &params);
                 let _ = total.fetch_add(1, Ordering::Relaxed);
                 let (caption, error) = match result {
@@ -1265,6 +1296,7 @@ impl eframe::App for TagGuiApp {
         super::convert::convert_window(ctx, self);
         super::convert::summary_window(ctx, self);
         super::compare::window(ctx, self);
+        super::chains::window(ctx, self);
         super::settings_dialog::settings_window(ctx, self);
     }
 

@@ -31,6 +31,9 @@ pub struct Settings {
     /// Saved captioning profiles, keyed by name (Python stores these as a
     /// JSON blob in QSettings; here they live in config.toml).
     pub caption_profiles: std::collections::BTreeMap<String, CaptionSettings>,
+    /// Saved model chains: ordered captioning-settings snapshots, one per
+    /// step (Python: `model_chains` JSON in QSettings).
+    pub model_chains: std::collections::BTreeMap<String, Vec<CaptionSettings>>,
     /// Directory where downloaded captioning models are stored.
     pub models_directory_path: String,
     /// Sampling knobs for caption generation (Python's advanced-captioning
@@ -121,6 +124,7 @@ impl Default for Settings {
             saved_filters: std::collections::BTreeMap::new(),
             tag_presets: Vec::new(),
             caption_profiles: std::collections::BTreeMap::new(),
+            model_chains: std::collections::BTreeMap::new(),
             models_directory_path: String::new(),
             top_k: 50,
             top_p: 1.0,
