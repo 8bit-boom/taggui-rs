@@ -86,10 +86,11 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Prompt template picker (target model x purpose x captioner suffix) | **done** | Was only a library before; now in the Auto-Captioner panel |
 | AI Compare (prompt x preset sweep, judge LLM ranking, Apply Winner, Unsloth detection) | **done** | `tg-caption::ai_compare` (unit-tested) + dialog. Judge = OpenAI-compatible server only; the in-app GGUF judge source is not ported |
 | Per-model settings (switching backend saves/restores that backend's settings) | **done** | Keyed by backend (remote / local / WD tagger), since there is no transformers model list |
+| Reset Window Layout | **done** | Button in Settings |
 | Captioning acts on the multi-selection | **done** | Falls back to filtered images with a single selection |
 
 ## Remaining gaps
 
 - **Load presets**, **Unload Model**, **multi-GPU parallel**, **torch.compile / KV-cache / attention picker / pixel budget** - n/a or transformers-specific
 - Autocomplete uses prefix matching; Python's `QCompleter` default is also prefix matching, so no gap
-- Drag-and-drop tag reordering, View > Reset Window Layout
+- Drag-and-drop tag reordering (Up/Down buttons instead)

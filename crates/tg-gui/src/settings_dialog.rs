@@ -97,6 +97,13 @@ pub fn settings_window(ctx: &egui::Context, app: &mut TagGuiApp) {
                     });
                     ui.end_row();
                 });
+            if ui
+                .button("Reset Window Layout")
+                .on_hover_text("Restore the default panel sizes and window positions.")
+                .clicked()
+            {
+                ctx.memory_mut(|memory| memory.reset_areas());
+            }
             ui.small(
                 "The tag separator and image-list file types apply the next \
                  time a folder is opened.",
