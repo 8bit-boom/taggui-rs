@@ -38,8 +38,8 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Batch reorder tags | **done** | Sort A-Z / reverse keeping first tag (visible images) |
 | Export dataset | **done** | tags.csv, captions.txt, tag_frequency.csv into the dataset folder |
 | EXIF orientation | **done** | Thumbnails and viewer |
-| Tag presets dock | deferred | Schema in settings; UI deferred |
-| Convert images dialog | deferred | |
+| Tag presets dock | **done** | Apply/remove on selected image, Alt+1..9 toggles, new/edit/delete dialogs (multi-select targeting simplified to the selected image) |
+| Convert images dialog | **done** | Visible images -> PNG/JPEG/WEBP/AVIF/BMP/TIFF/GIF, keeps stem so sidecars match, optional delete originals |
 
 ## Auto-captioning (tg-caption)
 
@@ -60,5 +60,11 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | GPU auto-detection + auto-setup | **done** | App detects GPUs at startup (nvidia-smi + Windows CIM), auto-offloads when the build matches, warns on CPU/GPU mismatch; install.bat auto-installs CUDA (NVIDIA) or the Vulkan SDK (AMD/Intel) and builds with the right feature; flash attention enabled automatically on GPU offload |
 | Local transformers checkpoints (safetensors) | n/a | By design: local inference uses GGUF; the transformers architectures stay in the Python app |
 | SageAttention / bnb quantization / attn picker | n/a | transformers-specific; GGUF quantization replaces them |
-| Caption profiles | deferred | |
-| Compare prompts dialog | deferred | |
+| Caption profiles | **done** | Save/load/delete in the Auto-Captioner panel; stored in `config.toml` (divergence from QSettings JSON) |
+| Compare prompts dialog | **done** | A/B prompts on selected images, side-by-side, never modifies captions |
+
+## Remaining gaps
+
+- Grid view of the image list (single-column list only)
+- Autocomplete most-used counts
+- True multi-selection in the image list

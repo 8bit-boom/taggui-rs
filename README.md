@@ -10,7 +10,7 @@ See [PORT_STATUS.md](PORT_STATUS.md) for exactly what is ported and
 [PORT_GUIDE.md](PORT_GUIDE.md) for how the port is verified against the
 Python app.
 
-## Status: early MVP
+## Status: feature-complete port (minor gaps in PORT_STATUS.md)
 
 - **Data layer (tg-core)**: complete and golden-parity-tested against the
   Python app - sidecar read/write (byte-identical), tag operations, the
@@ -28,8 +28,7 @@ JoyCaption GGUFs) with GPU offload; WD taggers run via ONNX Runtime.
 The transformers-only features (SageAttention, bitsandbytes,
 safetensors checkpoints) stay in the Python app by design.
 
-Not yet ported: dataset statistics, convert-images, tag presets, caption
-profiles, Danbooru autocomplete.
+Not yet ported: grid view, autocomplete usage counts, multi-select in the image list.
 
 ### Windows build requirements (handled by install.bat)
 
