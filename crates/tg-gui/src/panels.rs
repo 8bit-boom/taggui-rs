@@ -353,6 +353,12 @@ fn generation_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             .speed(0.01),
     );
     ui.end_row();
+    ui.label("Skip tagged images");
+    ui.checkbox(
+        &mut app.skip_already_captioned,
+        "Skip images that already have tags",
+    );
+    ui.end_row();
     ui.label("Test run (0 = off)");
     ui.add(egui::DragValue::new(&mut app.test_run_count).range(0..=1000));
     ui.end_row();

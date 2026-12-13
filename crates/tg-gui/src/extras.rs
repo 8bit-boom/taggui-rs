@@ -3,8 +3,7 @@
 //! batch reorder, export, saved filters, tag presets, Danbooru
 //! autocomplete, and EXIF orientation.
 
-use std::path::PathBuf;
-
+use tg_core::export::{self, ExportFormat};
 use tg_core::settings::Settings;
 use tg_core::sidecar;
 use tg_core::stats;
@@ -39,24 +38,6 @@ impl AutocompleteList {
         }
         entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.1));
         Some(Self { entries })
-    }
-
-    /// Up to `limit` suggestions for a prefix (case-insensitive).
-    pub fn suggest(&self, prefix: &str, limit: usize) -> Vec<&str> {
-        let prefix = prefix.to_lowercase();
-        let mut matches = Vec::new();
-        if prefix.is_empty() {
-            return matches;
-        }
-        for (tag, _count) in &self.entries {
-            if tag.to_lowercase().starts_with(&prefix) {
-                matches.push(tag.as_str());
-                if matches.len() >= limit {
-                    break;
-                }
-            }
-        }
-        matches
     }
 }
 
@@ -102,6 +83,14 @@ pub struct ExtrasState {
     pub autocomplete: Option<AutocompleteList>,
     pub autocomplete_loaded: bool,
     pub export_message: String,
+    /// 0 = all images, 1 = filtered images, 2 = selected images.
+    pub export_scope: usize,
+    pub export_format: usize,
+    /// Detailed statistics snapshot (refreshed on demand: it tokenizes
+    /// every caption).
+    pub detailed: Option<tg_core::stats::DetailedStats>,
+    /// 0 means "not set yet" (default 512).
+    pub min_side: u32,
 }
 
 impl ExtrasState {
@@ -163,6 +152,7 @@ pub fn extras_panel(
                 let stats = &stats_clone;
                 // Column 0: statistics summary + top tags.
                 columns[0].vertical(|ui| {
+                    detailed_stats_ui(ui, app, extras);
                     ui.strong("Tag frequency (top)");
                     for (tag, count) in &stats.top_tags {
                         ui.horizontal(|ui| {
@@ -225,17 +215,30 @@ pub fn extras_panel(
                     });
                     ui.strong("Export");
                     ui.horizontal(|ui| {
-                        if ui.button("tags.csv").clicked() {
-                            export_csv(app, "tags.csv");
-                            extras.export_message = String::from("tags.csv exported");
-                        }
-                        if ui.button("captions.txt").clicked() {
-                            export_captions(app);
-                            extras.export_message = String::from("captions.txt exported");
-                        }
-                        if ui.button("tag_frequency.csv").clicked() {
-                            export_frequency(app, "tag_frequency.csv");
-                            extras.export_message = String::from("tag_frequency.csv exported");
+                        egui::ComboBox::from_id_salt("export_scope")
+                            .selected_text(EXPORT_SCOPES[extras.export_scope])
+                            .show_ui(ui, |ui| {
+                                for (i, name) in EXPORT_SCOPES.iter().enumerate() {
+                                    ui.selectable_value(&mut extras.export_scope, i, *name);
+                                }
+                            });
+                        egui::ComboBox::from_id_salt("export_format")
+                            .selected_text(ExportFormat::ALL[extras.export_format].label())
+                            .show_ui(ui, |ui| {
+                                for (i, format) in ExportFormat::ALL.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut extras.export_format,
+                                        i,
+                                        format.label(),
+                                    );
+                                }
+                            });
+                        if ui.button("Export...").clicked() {
+                            extras.export_message = run_export(
+                                app,
+                                extras.export_scope,
+                                ExportFormat::ALL[extras.export_format],
+                            );
                         }
                     });
                     if !extras.export_message.is_empty() {
@@ -246,46 +249,99 @@ pub fn extras_panel(
         });
 }
 
-fn write_export(app: &mut crate::app::TagGuiApp, name: &str, content: &str) {
-    let folder = app.folder.clone().unwrap_or_else(|| PathBuf::from("."));
-    let path = folder.join(name);
-    match std::fs::write(&path, content) {
-        Ok(()) => app.log(format!("Exported {}", path.display())),
-        Err(error) => app.log(format!("Export failed: {error}")),
+/// Dataset Statistics details (token distribution, duplicate captions,
+/// aspect-ratio and format breakdown, ...).
+fn detailed_stats_ui(ui: &mut egui::Ui, app: &crate::app::TagGuiApp, extras: &mut ExtrasState) {
+    if extras.min_side == 0 {
+        extras.min_side = 512;
     }
+    egui::CollapsingHeader::new("Detailed statistics").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Small image below (px)");
+            ui.add(egui::DragValue::new(&mut extras.min_side).range(1..=100_000));
+            if ui.button("Refresh").clicked() {
+                let counter = tg_core::filter::TokenCounter::bundled().ok();
+                let count = |caption: &str| counter.as_ref().map_or(0, |c| c.token_count(caption));
+                extras.detailed = Some(stats::compute_detailed(
+                    &app.images,
+                    &app.settings.effective_tag_separator(),
+                    &count,
+                    extras.min_side,
+                ));
+            }
+            if let Some(detailed) = &extras.detailed {
+                if ui.button("Copy report").clicked() {
+                    ui.ctx().copy_text(detailed.report(extras.min_side));
+                }
+            }
+        });
+        match &extras.detailed {
+            Some(detailed) => {
+                for line in detailed.report(extras.min_side).lines() {
+                    ui.label(line);
+                }
+            }
+            None => {
+                ui.label("Press Refresh to compute.");
+            }
+        }
+    });
 }
 
-fn export_csv(app: &mut crate::app::TagGuiApp, name: &str) {
+const EXPORT_SCOPES: [&str; 3] = ["All images", "Filtered images", "Selected images"];
+
+/// Export dialog workflow (`ExportDatasetDialog.export`): pick a
+/// destination, render the chosen format for the images in scope.
+fn run_export(app: &mut crate::app::TagGuiApp, scope: usize, format: ExportFormat) -> String {
+    let indices: Vec<usize> = match scope {
+        0 => (0..app.images.len()).collect(),
+        1 => app.visible_indices.clone(),
+        _ => app.selection_targets(),
+    };
+    let images: Vec<&tg_core::image_entry::ImageEntry> =
+        indices.iter().map(|&i| &app.images[i]).collect();
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("Export dataset to")
+        .add_filter(format.label(), &[format.extension()]);
+    if let Some(folder) = &app.folder {
+        dialog = dialog.set_directory(folder);
+    }
+    let Some(mut destination) = dialog.save_file() else {
+        return String::new();
+    };
+    let wanted = format.extension();
+    let has_ext = destination
+        .extension()
+        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(wanted));
+    if !has_ext {
+        destination.set_extension(wanted);
+    }
     let separator = app.settings.effective_tag_separator();
-    let mut content = String::from("image name,caption\n");
-    for image in &app.images {
-        let caption = image.tags.join(&separator);
-        content.push_str(&format!(
-            "{},\"{}\"\n",
-            image.path.file_name().unwrap_or_default().to_string_lossy(),
-            caption.replace('"', "\"\"")
-        ));
-    }
-    write_export(app, name, &content);
-}
-
-fn export_captions(app: &mut crate::app::TagGuiApp) {
-    let separator = app.settings.effective_tag_separator();
-    let mut content = String::new();
-    for image in &app.images {
-        content.push_str(&image.tags.join(&separator));
-        content.push('\n');
-    }
-    write_export(app, "captions.txt", &content);
-}
-
-fn export_frequency(app: &mut crate::app::TagGuiApp, name: &str) {
-    let stats = stats::compute(&app.images, usize::MAX);
-    let mut content = String::from("tag,count\n");
-    for (tag, count) in &stats.top_tags {
-        content.push_str(&format!("{tag},{count}\n"));
-    }
-    write_export(app, name, &content);
+    let content = match format {
+        ExportFormat::Csv => {
+            let counter = tg_core::filter::TokenCounter::bundled().ok();
+            let count = |caption: &str| counter.as_ref().map_or(0, |c| c.token_count(caption));
+            export::csv(&images, &separator, &count)
+        }
+        ExportFormat::Json => export::json(&images, &separator),
+        ExportFormat::Jsonl => export::jsonl(
+            &images,
+            &separator,
+            destination.parent().unwrap_or(std::path::Path::new("")),
+        ),
+        ExportFormat::TagFrequencyCsv => export::tag_frequency_csv(&images),
+        ExportFormat::FileList => export::file_list(&images),
+    };
+    let message = match std::fs::write(&destination, content) {
+        Ok(()) => format!(
+            "Exported {} images to {}.",
+            images.len(),
+            destination.display()
+        ),
+        Err(error) => format!("Failed to export to {}: {error}", destination.display()),
+    };
+    app.log(message.clone());
+    message
 }
 
 fn rename_everywhere(app: &mut crate::app::TagGuiApp, old: &str, new: &str) {
@@ -426,34 +482,39 @@ pub fn saved_filters_ui(
     });
 }
 
-/// Autocomplete suggestions for the tag editor's current last token;
-/// `None` when there is nothing to suggest.
+/// Autocomplete suggestions `(tag, count)` for the tag editor's current
+/// last token: dataset tags first, then the Danbooru CSV; `None` when
+/// there is nothing to suggest.
 pub fn autocomplete_suggestions(
     app: &mut crate::app::TagGuiApp,
     extras: &mut ExtrasState,
-) -> Option<Vec<String>> {
+) -> Option<Vec<(String, u64)>> {
     if !app.settings.autocomplete_tags {
         return None;
     }
     extras.ensure_autocomplete(&app.settings);
-    let list = extras.autocomplete.as_ref()?;
     let separator = &app.settings.effective_tag_separator();
-    let text = &app.tag_edit_text;
-    let prefix = text
+    let prefix = app
+        .tag_edit_text
         .rsplit(separator.as_str())
         .next()
         .unwrap_or("")
         .trim()
         .to_string();
-    if prefix.len() < 2 {
+    if prefix.chars().count() < 2 {
         return None;
     }
-    Some(
-        list.suggest(&prefix, 8)
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-    )
+    let external: &[(String, u64)] = extras
+        .autocomplete
+        .as_ref()
+        .map_or(&[], |list| list.entries.as_slice());
+    let suggestions = tg_core::stats::merged_suggestions(&app.images, external, &prefix, 8);
+    // Don't offer the exact text the user already typed.
+    let suggestions: Vec<_> = suggestions
+        .into_iter()
+        .filter(|(tag, _)| *tag != prefix)
+        .collect();
+    (!suggestions.is_empty()).then_some(suggestions)
 }
 
 fn apply_suggestion(app: &mut crate::app::TagGuiApp, extras: &ExtrasState, suggestion: &str) {
@@ -480,8 +541,8 @@ pub fn autocomplete_popup(
     };
     let mut clicked = false;
     ui.horizontal_wrapped(|ui| {
-        for suggestion in &suggestions {
-            let button = egui::Button::new(suggestion.clone()).small();
+        for (suggestion, count) in &suggestions {
+            let button = egui::Button::new(format!("{suggestion} ({count})")).small();
             if ui.add(button).clicked() {
                 apply_suggestion(app, extras, suggestion);
                 clicked = true;

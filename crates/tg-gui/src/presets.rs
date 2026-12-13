@@ -400,6 +400,7 @@ pub fn capture_caption_settings(app: &crate::app::TagGuiApp) -> CaptionSettings 
         do_sample: app.do_sample,
         temperature: app.temperature,
         test_run_count: app.test_run_count,
+        skip_already_captioned: app.skip_already_captioned,
         caption_position: app.caption_position.as_str().to_string(),
         local_model_path: app.local_model_path.clone(),
         local_mmproj_path: app.local_mmproj_path.clone(),
@@ -428,6 +429,7 @@ pub fn apply_caption_settings(app: &mut crate::app::TagGuiApp, saved: &CaptionSe
     app.do_sample = saved.do_sample;
     app.temperature = saved.temperature;
     app.test_run_count = saved.test_run_count;
+    app.skip_already_captioned = saved.skip_already_captioned;
     app.caption_position = tg_core::tags::CaptionPosition::from_str_opt(&saved.caption_position)
         .unwrap_or(app.caption_position);
     app.local_model_path = saved.local_model_path.clone();

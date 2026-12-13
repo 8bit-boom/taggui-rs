@@ -103,6 +103,8 @@ pub struct TagGuiApp {
     pub do_sample: bool,
     pub temperature: f64,
     pub test_run_count: usize,
+    /// Skip images that already have tags (crash-resume in one click).
+    pub skip_already_captioned: bool,
     pub caption_position: CaptionPosition,
     caption_results: mpsc::Receiver<CaptionResult>,
     caption_result_sender: Option<mpsc::Sender<CaptionResult>>,
@@ -189,6 +191,7 @@ impl TagGuiApp {
             do_sample: false,
             temperature: 0.7,
             test_run_count: 0,
+            skip_already_captioned: false,
             caption_position: CaptionPosition::AfterLastTag,
             caption_results: caption_rx,
             caption_result_sender: None,
@@ -717,6 +720,28 @@ impl TagGuiApp {
             .clone();
     }
 
+    /// Images a captioning run covers: the multi-selection if there is
+    /// one, otherwise the visible (filtered) images; optionally without
+    /// those that already have tags.
+    pub fn caption_targets(&self) -> Vec<usize> {
+        let base: Vec<usize> = if self.multi_selected.len() > 1 {
+            self.visible_indices
+                .iter()
+                .copied()
+                .filter(|index| self.multi_selected.contains(index))
+                .collect()
+        } else {
+            self.visible_indices.clone()
+        };
+        if self.skip_already_captioned {
+            base.into_iter()
+                .filter(|&index| self.images[index].tags.is_empty())
+                .collect()
+        } else {
+            base
+        }
+    }
+
     /// Start a captioning run with the selected backend over the visible
     /// images.
     pub fn start_captioning(&mut self) {
@@ -749,9 +774,9 @@ impl TagGuiApp {
         };
         let separator = self.settings.effective_tag_separator();
         let targets: Vec<(usize, PathBuf)> = self
-            .visible_indices
-            .iter()
-            .map(|&index| (index, self.images[index].path.clone()))
+            .caption_targets()
+            .into_iter()
+            .map(|index| (index, self.images[index].path.clone()))
             .collect();
         self.caption_cancel = Arc::new(AtomicBool::new(false));
         self.caption_running = true;
@@ -831,9 +856,9 @@ impl TagGuiApp {
         let separator_for_results = self.settings.effective_tag_separator();
         let _ = separator_for_results;
         let targets: Vec<(usize, PathBuf)> = self
-            .visible_indices
-            .iter()
-            .map(|&index| (index, self.images[index].path.clone()))
+            .caption_targets()
+            .into_iter()
+            .map(|index| (index, self.images[index].path.clone()))
             .collect();
         self.caption_cancel = Arc::new(AtomicBool::new(false));
         self.caption_running = true;
@@ -893,7 +918,7 @@ impl TagGuiApp {
         };
         self.log(format!(
             "Captioning with {model} on {} images",
-            self.visible_indices.len()
+            self.caption_targets().len()
         ));
         let (sender, _receiver) = mpsc::channel();
         // Keep a clone alive in the app (dropped when the run ends); the
@@ -905,7 +930,7 @@ impl TagGuiApp {
         self.caption_started_at = Some(std::time::Instant::now());
         self.caption_failures.clear();
         self.caption_done_count = 0;
-        let mut targets = self.visible_indices.clone();
+        let mut targets = self.caption_targets();
         if self.test_run_count > 0 {
             targets.truncate(self.test_run_count);
             self.log(format!(

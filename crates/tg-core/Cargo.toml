@@ -12,6 +12,7 @@ toml.workspace = true
 image.workspace = true
 thiserror.workspace = true
 regex = "1"
+serde_json = "1"
 dirs = "6"
 
 # The `tokens:` filter uses the bundled CLIP tokenizer (Hugging Face
@@ -22,5 +23,4 @@ tokenizers = { version = "0.22", default-features = false, features = [
 ] }
 
 [dev-dependencies]
-serde_json = "1"
 tempfile.workspace = true
