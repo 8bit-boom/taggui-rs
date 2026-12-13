@@ -99,10 +99,23 @@ pub struct GenerationParams {
     pub top_k: u32,
     pub top_p: f64,
     pub repetition_penalty: f64,
+    /// Python `generation_parameters['min_new_tokens']` (default 1): the
+    /// remote client sends it as OpenAI `min_tokens` when > 1; the local
+    /// backend enforces it on the visible caption (see local.rs).
+    #[serde(default = "default_min_new_tokens")]
+    pub min_new_tokens: u32,
+    /// Python `disable_thinking`: skip the hidden-reasoning budget in the
+    /// local backend.
+    #[serde(default)]
+    pub disable_thinking: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_min_new_tokens() -> u32 {
+    1
 }
 
 impl Default for GenerationParams {
@@ -114,6 +127,8 @@ impl Default for GenerationParams {
             top_k: 50,
             top_p: 1.0,
             repetition_penalty: 1.0,
+            min_new_tokens: 1,
+            disable_thinking: false,
         }
     }
 }
@@ -160,6 +175,9 @@ struct ChatRequest<'a> {
     top_p: f64,
     top_k: u32,
     repetition_penalty: f64,
+    /// Python sends `min_tokens` only when `min_new_tokens > 1`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_tokens: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -237,6 +255,7 @@ pub fn caption_image(
         top_p: params.top_p,
         top_k: params.top_k,
         repetition_penalty: params.repetition_penalty,
+        min_tokens: (params.min_new_tokens > 1).then_some(params.min_new_tokens),
     };
     let url = format!("{base}/chat/completions");
     let mut request = reqwest::blocking::Client::new()

@@ -97,6 +97,16 @@ pub struct TagGuiApp {
     pub temperature: f64,
     pub test_run_count: usize,
     pub caption_position: CaptionPosition,
+    // Sampling knobs (seeded from settings, edited via presets; like
+    // Python's generation-parameters widgets).
+    pub top_k: u32,
+    pub top_p: f64,
+    pub repetition_penalty: f64,
+    pub min_new_tokens: u32,
+    pub disable_thinking: bool,
+    /// Selected index in the generation/load preset pickers.
+    pub generation_preset_index: usize,
+    pub load_preset_index: usize,
     caption_results: mpsc::Receiver<CaptionResult>,
     caption_result_sender: Option<mpsc::Sender<CaptionResult>>,
     pub caption_cancel: Arc<AtomicBool>,
@@ -156,6 +166,8 @@ impl TagGuiApp {
         let (thumbnail_tx, thumbnail_rx) = mpsc::channel();
         let (viewer_tx, viewer_rx) = mpsc::channel();
         let (_caption_tx, caption_rx) = mpsc::channel();
+        let (seed_top_k, seed_top_p, seed_repetition_penalty) =
+            (settings.top_k, settings.top_p, settings.repetition_penalty);
         let mut app = Self {
             settings,
             images: Vec::new(),
@@ -188,6 +200,13 @@ impl TagGuiApp {
             temperature: 0.7,
             test_run_count: 0,
             caption_position: CaptionPosition::AfterLastTag,
+            top_k: seed_top_k,
+            top_p: seed_top_p,
+            repetition_penalty: seed_repetition_penalty,
+            min_new_tokens: 1,
+            disable_thinking: false,
+            generation_preset_index: 0,
+            load_preset_index: 0,
             caption_results: caption_rx,
             caption_result_sender: None,
             caption_cancel: Arc::new(AtomicBool::new(false)),
@@ -821,9 +840,11 @@ impl TagGuiApp {
             max_tokens: self.max_tokens,
             do_sample: self.do_sample,
             temperature: self.temperature,
-            top_k: self.settings.top_k,
-            top_p: self.settings.top_p,
-            repetition_penalty: self.settings.repetition_penalty,
+            top_k: self.top_k,
+            top_p: self.top_p,
+            repetition_penalty: self.repetition_penalty,
+            min_new_tokens: self.min_new_tokens,
+            disable_thinking: self.disable_thinking,
         }
     }
 
@@ -871,14 +892,7 @@ impl TagGuiApp {
             .map(|index| (index, self.images[index].path.clone()))
             .collect();
         let queue = Arc::new(Mutex::new(VecDeque::from(items)));
-        let params = Arc::new(GenerationParams {
-            max_tokens: self.max_tokens,
-            do_sample: self.do_sample,
-            temperature: self.temperature,
-            top_k: self.settings.top_k,
-            top_p: self.settings.top_p,
-            repetition_penalty: self.settings.repetition_penalty,
-        });
+        let params = Arc::new(self.generation_params());
         let cancel = self.caption_cancel.clone();
         let total = self.caption_total.clone();
         let prompt = self.caption_prompt.clone();

@@ -314,6 +314,49 @@ fn generation_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             }
         });
     ui.end_row();
+    // Python: "Apply Preset" / "Apply" next to the preset pickers.
+    ui.label("Generation preset");
+    ui.horizontal(|ui| {
+        let names: Vec<&str> = tg_caption::presets::GENERATION_PRESETS
+            .iter()
+            .map(|preset| preset.name)
+            .collect();
+        let index = app
+            .generation_preset_index
+            .min(names.len().saturating_sub(1));
+        egui::ComboBox::from_id_salt("generation_preset")
+            .selected_text(names[index])
+            .show_ui(ui, |ui| {
+                for (i, name) in names.iter().enumerate() {
+                    ui.selectable_value(&mut app.generation_preset_index, i, *name);
+                }
+            });
+        if ui.button("Apply").clicked() {
+            let preset = tg_caption::presets::GENERATION_PRESETS[index];
+            crate::presets::apply_generation_preset(app, &preset);
+        }
+    });
+    ui.end_row();
+    ui.label("Load preset");
+    ui.horizontal(|ui| {
+        let names: Vec<&str> = tg_caption::presets::LOAD_PRESETS
+            .iter()
+            .map(|preset| preset.name)
+            .collect();
+        let index = app.load_preset_index.min(names.len().saturating_sub(1));
+        egui::ComboBox::from_id_salt("load_preset")
+            .selected_text(names[index])
+            .show_ui(ui, |ui| {
+                for (i, name) in names.iter().enumerate() {
+                    ui.selectable_value(&mut app.load_preset_index, i, *name);
+                }
+            });
+        if ui.button("Apply").clicked() {
+            let preset = tg_caption::presets::LOAD_PRESETS[index];
+            crate::presets::apply_load_preset(app, &preset);
+        }
+    });
+    ui.end_row();
 }
 
 fn local_gguf_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
@@ -378,8 +421,7 @@ fn run_controls(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             // Python `generate_captions`: more than one image -> confirm
             // first; a single image starts without the dialog or alert.
             if app.caption_run_target_count() > 1 {
-                app.caption_confirm_show_alert =
-                    app.settings.show_alert_when_captioning_finished;
+                app.caption_confirm_show_alert = app.settings.show_alert_when_captioning_finished;
                 app.caption_confirm_open = true;
             } else {
                 app.caption_show_alert = false;
@@ -421,10 +463,12 @@ pub fn caption_confirm_window(ctx: &egui::Context, app: &mut TagGuiApp) {
             let count = app.caption_run_target_count();
             ui.label(format!("Caption {count} selected images?"));
             let before = app.caption_confirm_show_alert;
-            ui.checkbox(&mut app.caption_confirm_show_alert, "Show alert when finished");
+            ui.checkbox(
+                &mut app.caption_confirm_show_alert,
+                "Show alert when finished",
+            );
             if app.caption_confirm_show_alert != before {
-                app.settings.show_alert_when_captioning_finished =
-                    app.caption_confirm_show_alert;
+                app.settings.show_alert_when_captioning_finished = app.caption_confirm_show_alert;
                 crate::presets::persist(app);
             }
             ui.horizontal(|ui| {
