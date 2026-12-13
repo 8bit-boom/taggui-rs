@@ -106,6 +106,14 @@ pub struct TagGuiApp {
     pub caption_failures: Vec<(String, String)>,
     pub caption_done_count: usize,
     pub caption_target_count: usize,
+    /// Multi-image caption confirmation modal (Python
+    /// `CaptionMultipleImagesDialog`) is open.
+    pub caption_confirm_open: bool,
+    /// Checkbox state inside the confirmation modal.
+    pub caption_confirm_show_alert: bool,
+    /// Whether this run should log a finish alert (Python wires the
+    /// QMessageBox only when the modal's checkbox was ticked).
+    pub caption_show_alert: bool,
     pub log: VecDeque<String>,
     // Local GGUF settings.
     pub local_model_path: String,
@@ -189,6 +197,9 @@ impl TagGuiApp {
             caption_failures: Vec::new(),
             caption_done_count: 0,
             caption_target_count: 0,
+            caption_confirm_open: false,
+            caption_confirm_show_alert: true,
+            caption_show_alert: false,
             log: VecDeque::new(),
             local_model_path: String::new(),
             local_mmproj_path: String::new(),
@@ -657,6 +668,18 @@ impl TagGuiApp {
         }
     }
 
+    /// How many images the next run would target (test-run truncation
+    /// included), mirroring Python's `selected_image_count` gate for the
+    /// caption confirmation dialog.
+    pub fn caption_run_target_count(&self) -> usize {
+        let base = self.visible_indices.len();
+        if self.test_run_count > 0 {
+            base.min(self.test_run_count)
+        } else {
+            base
+        }
+    }
+
     /// Start a WD tagger run (local ONNX, sequential).
     fn start_wd_captioning(&mut self) {
         let model_path = self.wd_model_path.trim().to_owned();
@@ -678,6 +701,7 @@ impl TagGuiApp {
         let targets: Vec<(usize, PathBuf)> = self
             .visible_indices
             .iter()
+            .take(self.caption_run_target_count())
             .map(|&index| (index, self.images[index].path.clone()))
             .collect();
         self.caption_cancel = Arc::new(AtomicBool::new(false));
@@ -760,6 +784,7 @@ impl TagGuiApp {
         let targets: Vec<(usize, PathBuf)> = self
             .visible_indices
             .iter()
+            .take(self.caption_run_target_count())
             .map(|&index| (index, self.images[index].path.clone()))
             .collect();
         self.caption_cancel = Arc::new(AtomicBool::new(false));
@@ -988,6 +1013,21 @@ impl TagGuiApp {
                 self.caption_done_count,
                 self.caption_failures.len()
             ));
+            // Python `show_alert` QMessageBox at thread finish, skipped on
+            // cancel; egui has no modal alert, so it lands in the log.
+            if self.caption_show_alert && !self.caption_cancel.load(Ordering::Relaxed) {
+                if self.caption_done_count > 0
+                    && self.caption_failures.len() >= self.caption_done_count
+                {
+                    self.log(
+                        "An error occurred during captioning. \
+                        See the console for more information.",
+                    );
+                } else {
+                    self.log("Captioning has finished.");
+                }
+            }
+            self.caption_show_alert = false;
         }
         // Kick background decode jobs.
         self.pump_decode_queues();
@@ -1154,6 +1194,7 @@ impl eframe::App for TagGuiApp {
         super::convert::convert_window(ctx, self);
         super::convert::summary_window(ctx, self);
         super::compare::window(ctx, self);
+        super::panels::caption_confirm_window(ctx, self);
     }
 
     fn on_exit(&mut self, _glow: Option<&eframe::glow::Context>) {

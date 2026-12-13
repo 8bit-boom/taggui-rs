@@ -24,7 +24,7 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Python feature | Status | Notes |
 |---|---|---|
 | Open folder | **done** | |
-| Image list with thumbnails | **done** | Single-column list; grid view deferred |
+| Image list with thumbnails | **done** | Single-column list (the Python app has no grid view; n/a) |
 | Image viewer (zoom/pan) | **done** | Scroll-zoom, drag-pan |
 | Tag editor with save-on-change | **done** | |
 | Keyboard navigation (Up/Down) | **done** | Ctrl+Z/Y undo/redo |
@@ -38,8 +38,8 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Batch reorder tags | **done** | Sort A-Z / reverse keeping first tag (visible images) |
 | Export dataset | **done** | tags.csv, captions.txt, tag_frequency.csv into the dataset folder |
 | EXIF orientation | **done** | Thumbnails and viewer |
-| Tag presets dock | deferred | Schema in settings; UI deferred |
-| Convert images dialog | deferred | |
+| Tag presets dock | **done** | `presets.rs`: pane + edit dialog, Alt+1..9 toggles, add/remove semantics |
+| Convert images dialog | **done** | `convert.rs`: format/quality/resize, optional delete-originals, summary window |
 
 ## Auto-captioning (tg-caption)
 
@@ -60,5 +60,5 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | GPU auto-detection + auto-setup | **done** | App detects GPUs at startup (nvidia-smi + Windows CIM), auto-offloads when the build matches, warns on CPU/GPU mismatch; install.bat auto-installs CUDA (NVIDIA) or the Vulkan SDK (AMD/Intel) and builds with the right feature; flash attention enabled automatically on GPU offload |
 | Local transformers checkpoints (safetensors) | n/a | By design: local inference uses GGUF; the transformers architectures stay in the Python app |
 | SageAttention / bnb quantization / attn picker | n/a | transformers-specific; GGUF quantization replaces them |
-| Caption profiles | deferred | |
-| Compare prompts dialog | deferred | |
+| Caption profiles | **done** | `presets.rs::profiles_row`; TOML map in config.toml (documented divergence from JSON-in-QSettings) |
+| Compare prompts dialog | **done** | `compare.rs`: A/B prompts over sample images, no sidecar writes |

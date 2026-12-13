@@ -375,7 +375,16 @@ fn run_controls(ui: &mut egui::Ui, app: &mut TagGuiApp) {
                 app.stop_captioning();
             }
         } else if ui.button("Start Captioning").clicked() {
-            app.start_captioning();
+            // Python `generate_captions`: more than one image -> confirm
+            // first; a single image starts without the dialog or alert.
+            if app.caption_run_target_count() > 1 {
+                app.caption_confirm_show_alert =
+                    app.settings.show_alert_when_captioning_finished;
+                app.caption_confirm_open = true;
+            } else {
+                app.caption_show_alert = false;
+                app.start_captioning();
+            }
         }
         if app.caption_running {
             let done = app.caption_done_count;
@@ -394,6 +403,41 @@ fn run_controls(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             ui.label(format!("{done} / {total} - ETA {eta:.0} s"));
         }
     });
+}
+
+/// "Caption N selected images?" confirmation, ported from Python's
+/// `CaptionMultipleImagesDialog`. The alert checkbox persists to settings
+/// on toggle (Python `SettingsBigCheckBox`); its value for this run
+/// decides whether a finish alert is logged.
+pub fn caption_confirm_window(ctx: &egui::Context, app: &mut TagGuiApp) {
+    if !app.caption_confirm_open {
+        return;
+    }
+    egui::Window::new("Generate Captions")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            let count = app.caption_run_target_count();
+            ui.label(format!("Caption {count} selected images?"));
+            let before = app.caption_confirm_show_alert;
+            ui.checkbox(&mut app.caption_confirm_show_alert, "Show alert when finished");
+            if app.caption_confirm_show_alert != before {
+                app.settings.show_alert_when_captioning_finished =
+                    app.caption_confirm_show_alert;
+                crate::presets::persist(app);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Yes").clicked() {
+                    app.caption_show_alert = app.caption_confirm_show_alert;
+                    app.caption_confirm_open = false;
+                    app.start_captioning();
+                }
+                if ui.button("No").clicked() {
+                    app.caption_confirm_open = false;
+                }
+            });
+        });
 }
 
 /// Download GGUF / mmproj / ONNX models from the Hugging Face Hub into

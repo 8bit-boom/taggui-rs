@@ -40,6 +40,15 @@ pub struct Settings {
     /// dialog (Python `SettingsBigCheckBox` key
     /// `convert_images_delete_originals`).
     pub convert_images_delete_originals: bool,
+    /// Python `SettingsBigCheckBox` key
+    /// `show_alert_when_captioning_finished`: the checkbox in the
+    /// multi-image caption confirmation. Default true (Python default).
+    #[serde(default = "default_true")]
+    pub show_alert_when_captioning_finished: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121,6 +130,7 @@ impl Default for Settings {
             top_p: 1.0,
             repetition_penalty: 1.0,
             convert_images_delete_originals: false,
+            show_alert_when_captioning_finished: true,
         }
     }
 }
@@ -191,6 +201,7 @@ mod tests {
         let loaded = Settings::load(&path).unwrap();
         assert_eq!(loaded.font_size, 20);
         assert_eq!(loaded.tag_separator, ",");
+        assert!(loaded.show_alert_when_captioning_finished);
     }
 
     #[test]
