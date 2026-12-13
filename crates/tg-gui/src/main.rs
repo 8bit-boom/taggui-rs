@@ -9,6 +9,13 @@ mod presets;
 
 use tg_core::settings::{default_config_path, Settings};
 
+// `cargo test` on a binary crate builds main.rs as a test harness, which
+// fails with "multiple definition of main" once unit tests live in the same
+// modules; provide an empty test-mode main.
+#[cfg(test)]
+fn main() {}
+
+#[cfg(not(test))]
 fn main() -> Result<(), eframe::Error> {
     let settings = Settings::load(&default_config_path()).unwrap_or_default();
     let options = eframe::NativeOptions {
