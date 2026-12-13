@@ -12,6 +12,7 @@ pub mod settings;
 pub mod sidecar;
 pub mod stats;
 pub mod tags;
+pub mod vllm;
 
 /// Scan a directory for images and load their sidecar tags, ported from
 /// `ImageListModel.load_directory` (`image_list_model.py`): images sorted

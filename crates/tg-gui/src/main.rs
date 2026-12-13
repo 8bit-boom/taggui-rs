@@ -10,6 +10,7 @@ mod panels;
 mod presets;
 mod settings_dialog;
 mod tag_list;
+mod vllm_server;
 
 #[cfg(not(test))]
 use tg_core::settings::{default_config_path, Settings};

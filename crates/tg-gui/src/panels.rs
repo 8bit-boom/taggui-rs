@@ -329,6 +329,7 @@ pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
             match app.backend {
                 crate::app::CaptionBackend::RemoteApi => {
                     remote_api_settings(ui, app);
+                    crate::vllm_server::panel(ui, app);
                 }
                 crate::app::CaptionBackend::LocalGguf => {
                     local_gguf_settings(ui, app);

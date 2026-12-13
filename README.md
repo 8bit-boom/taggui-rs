@@ -22,6 +22,8 @@ Python app.
   isolation, cancel, and test runs. The prompt-template library is ported
   verbatim (generated from the Python source).
 
+The Auto-Captioner can also start and stop a local **`vllm serve`** process for you (Remote API panel -> "Launch vLLM server"; vLLM must be installed separately, e.g. in WSL2 with launcher `wsl vllm`), then fills in the endpoint settings once it is ready.
+
 Local models run through **llama.cpp** (GGUF checkpoints with an
 `mmproj` projector for vision - Qwen2.5-VL/Qwen3-VL, LLaVA-family,
 JoyCaption GGUFs) with GPU offload; WD taggers run via ONNX Runtime.

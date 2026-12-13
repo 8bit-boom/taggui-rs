@@ -37,6 +37,8 @@ pub struct Settings {
     /// the model/backend saves the outgoing form and restores the incoming
     /// backend's own last settings.
     pub backend_settings: std::collections::BTreeMap<String, CaptionSettings>,
+    /// Launcher for a local `vllm serve` process.
+    pub vllm: crate::vllm::VllmSettings,
     pub model_chains: std::collections::BTreeMap<String, Vec<CaptionSettings>>,
     /// Directory where downloaded captioning models are stored.
     pub models_directory_path: String,
@@ -129,6 +131,7 @@ impl Default for Settings {
             tag_presets: Vec::new(),
             caption_profiles: std::collections::BTreeMap::new(),
             backend_settings: std::collections::BTreeMap::new(),
+            vllm: Default::default(),
             model_chains: std::collections::BTreeMap::new(),
             models_directory_path: String::new(),
             top_k: 50,

@@ -69,6 +69,7 @@ pub struct TagGuiApp {
     /// Image list shown as a thumbnail grid instead of a single column.
     pub grid_view: bool,
     pub settings_open: bool,
+    pub vllm: crate::vllm_server::VllmServer,
     /// Prompt template picker selections (model, purpose, captioner).
     pub template_pick: (usize, usize, usize),
     pub ai_compare: crate::ai_compare_dialog::AiCompareState,
@@ -179,6 +180,7 @@ impl TagGuiApp {
             select_anchor: None,
             grid_view: false,
             settings_open: false,
+            vllm: Default::default(),
             template_pick: (0, 0, 0),
             ai_compare: Default::default(),
             chains: Default::default(),
@@ -1277,6 +1279,10 @@ fn take_repo_files() -> Vec<(String, Vec<String>)> {
 impl eframe::App for TagGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         super::settings_dialog::apply_appearance(ctx, self);
+        super::vllm_server::poll(self);
+        if self.vllm.status == super::vllm_server::Status::Starting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
         self.handle_shortcuts(ctx);
         self.poll_background(ctx);
         if self.caption_running {
@@ -1307,6 +1313,7 @@ impl eframe::App for TagGuiApp {
     }
 
     fn on_exit(&mut self, _glow: Option<&eframe::glow::Context>) {
+        self.vllm.stop();
         // Persist settings.
         let _ = self
             .settings

@@ -87,6 +87,7 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | AI Compare (prompt x preset sweep, judge LLM ranking, Apply Winner, Unsloth detection) | **done** | `tg-caption::ai_compare` (unit-tested) + dialog. Judge = OpenAI-compatible server only; the in-app GGUF judge source is not ported |
 | Per-model settings (switching backend saves/restores that backend's settings) | **done** | Keyed by backend (remote / local / WD tagger), since there is no transformers model list |
 | Reset Window Layout | **done** | Button in Settings |
+| Launch `vllm serve` from the app (model, port, GPU memory, max length, TP size, key, extra args; log view; auto-fills Remote API on ready) | **done** | New feature beyond the Python app. `tg-core::vllm` builds the command; `vllm_server.rs` supervises the process. vLLM itself is not bundled (Linux/WSL2/Docker; launcher can be `wsl vllm`) |
 | Captioning acts on the multi-selection | **done** | Falls back to filtered images with a single selection |
 
 ## Remaining gaps
