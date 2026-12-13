@@ -109,7 +109,7 @@ pub fn presets_panel(ctx: &egui::Context, app: &mut crate::app::TagGuiApp) {
             }
             ui.separator();
             ui.small(
-                "Click a preset to add/remove its tags on the selected image. \
+                "Click a preset to add/remove its tags on the selected image(s). \
                  Alt+1…Alt+9 toggles.",
             );
         });
@@ -123,19 +123,20 @@ pub fn presets_panel(ctx: &egui::Context, app: &mut crate::app::TagGuiApp) {
 /// Python `TagPresetsPane.toggle_preset`: remove the preset's tags if the
 /// current image already has all of them, otherwise add them.
 fn queue_toggle(app: &mut crate::app::TagGuiApp, index: usize) {
-    let Some(selected) = app.selected else {
+    let targets = app.selection_targets();
+    if targets.is_empty() {
         app.log("Select an image first.");
         return;
-    };
-    let preset = &app.settings.tag_presets[index];
-    let tags = preset.tags.clone();
-    let already_applied = tags
-        .iter()
-        .all(|tag| app.images[selected].tags.iter().any(|t| t == tag));
+    }
+    let tags = app.settings.tag_presets[index].tags.clone();
+    let already_applied = targets.iter().all(|&image| {
+        tags.iter()
+            .all(|tag| app.images[image].tags.iter().any(|t| t == tag))
+    });
     if already_applied {
-        remove_preset_tags(app, &tags, vec![selected]);
+        remove_preset_tags(app, &tags, targets);
     } else {
-        add_preset_tags(app, &tags, vec![selected]);
+        add_preset_tags(app, &tags, targets);
     }
 }
 

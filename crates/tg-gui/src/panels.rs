@@ -48,52 +48,109 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
 pub fn image_list(ctx: &egui::Context, app: &mut TagGuiApp) {
     egui::SidePanel::left("image_list")
         .resizable(true)
-        .default_width(230.0)
+        .default_width(if app.grid_view { 420.0 } else { 230.0 })
         .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut app.grid_view, false, "List");
+                ui.selectable_value(&mut app.grid_view, true, "Grid");
+                if app.multi_selected.len() > 1 {
+                    ui.label(format!("{} selected", app.multi_selected.len()));
+                }
+            });
+            ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let visible = app.visible_indices.clone();
-                for index in visible {
-                    let name = app.images[index]
-                        .path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    let is_selected = app.selected == Some(index);
-                    let row = ui.horizontal(|ui| {
-                        if let Some(handle) = app.thumbnails.get(&index) {
-                            let size = handle.size_vec2();
-                            let scale = if size.x > 0.0 {
-                                (160.0 / size.x).min(1.0)
-                            } else {
-                                1.0
-                            };
-                            ui.add(
-                                egui::Image::new(handle)
-                                    .fit_to_exact_size(Vec2::new(size.x * scale, size.y * scale)),
-                            );
-                        } else {
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(48.0), egui::Sense::hover());
-                            ui.painter().rect_filled(rect, 2.0, Color32::from_gray(40));
+                if app.grid_view {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+                        for index in visible {
+                            grid_cell(ui, app, index);
                         }
-                        ui.add(egui::Label::new(name).wrap());
                     });
-                    let response = ui.allocate_rect(row.response.rect, egui::Sense::click());
-                    if response.clicked() {
-                        app.select(index);
-                    }
-                    if is_selected {
-                        ui.painter().rect_stroke(
-                            row.response.rect,
-                            2.0,
-                            egui::Stroke::new(2.0_f32, Color32::from_rgb(0, 120, 215)),
-                            egui::StrokeKind::Inside,
-                        );
+                } else {
+                    for index in visible {
+                        list_row(ui, app, index);
                     }
                 }
             });
         });
+}
+
+fn is_highlighted(app: &TagGuiApp, index: usize) -> bool {
+    app.selected == Some(index) || app.multi_selected.contains(&index)
+}
+
+fn draw_selection(ui: &egui::Ui, app: &TagGuiApp, index: usize, rect: egui::Rect) {
+    if is_highlighted(app, index) {
+        let primary = app.selected == Some(index);
+        let color = if primary {
+            Color32::from_rgb(0, 120, 215)
+        } else {
+            Color32::from_rgb(100, 160, 220)
+        };
+        ui.painter().rect_stroke(
+            rect,
+            2.0,
+            egui::Stroke::new(2.0_f32, color),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+fn handle_click(ui: &egui::Ui, app: &mut TagGuiApp, index: usize, response: &egui::Response) {
+    if response.clicked() {
+        let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+        app.click_image(index, ctrl, shift);
+    }
+}
+
+fn grid_cell(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize) {
+    const CELL: f32 = 96.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(CELL), egui::Sense::click());
+    ui.painter().rect_filled(rect, 2.0, Color32::from_gray(40));
+    if let Some(handle) = app.thumbnails.get(&index) {
+        let size = handle.size_vec2();
+        let scale = (CELL / size.x.max(1.0)).min(CELL / size.y.max(1.0));
+        let fitted = size * scale;
+        let image_rect = egui::Rect::from_center_size(rect.center(), fitted);
+        egui::Image::new(handle).paint_at(ui, image_rect);
+    }
+    let name = app.images[index]
+        .path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let response = response.on_hover_text(name);
+    draw_selection(ui, app, index, rect);
+    handle_click(ui, app, index, &response);
+}
+
+fn list_row(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize) {
+    let name = app.images[index]
+        .path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let row = ui.horizontal(|ui| {
+        if let Some(handle) = app.thumbnails.get(&index) {
+            let size = handle.size_vec2();
+            let scale = if size.x > 0.0 {
+                (160.0 / size.x).min(1.0)
+            } else {
+                1.0
+            };
+            ui.add(egui::Image::new(handle).fit_to_exact_size(size * scale));
+        } else {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(48.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 2.0, Color32::from_gray(40));
+        }
+        ui.add(egui::Label::new(name).wrap());
+    });
+    let response = ui.allocate_rect(row.response.rect, egui::Sense::click());
+    handle_click(ui, app, index, &response);
+    draw_selection(ui, app, index, row.response.rect);
 }
 
 /// Center panel: the image viewer with scroll-zoom and drag-pan.

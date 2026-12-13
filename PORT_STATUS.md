@@ -24,7 +24,7 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Python feature | Status | Notes |
 |---|---|---|
 | Open folder | **done** | |
-| Image list with thumbnails | **done** | Single-column list; grid view deferred |
+| Image list with thumbnails | **done** | List and grid views |
 | Image viewer (zoom/pan) | **done** | Scroll-zoom, drag-pan |
 | Tag editor with save-on-change | **done** | |
 | Keyboard navigation (Up/Down) | **done** | Ctrl+Z/Y undo/redo |
@@ -38,7 +38,7 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Batch reorder tags | **done** | Sort A-Z / reverse keeping first tag (visible images) |
 | Export dataset | **done** | tags.csv, captions.txt, tag_frequency.csv into the dataset folder |
 | EXIF orientation | **done** | Thumbnails and viewer |
-| Tag presets dock | **done** | Apply/remove on selected image, Alt+1..9 toggles, new/edit/delete dialogs (multi-select targeting simplified to the selected image) |
+| Tag presets dock | **done** | Apply/remove on selected image, Alt+1..9 toggles, new/edit/delete dialogs |
 | Convert images dialog | **done** | Visible images -> PNG/JPEG/WEBP/AVIF/BMP/TIFF/GIF, keeps stem so sidecars match, optional delete originals |
 
 ## Auto-captioning (tg-caption)
@@ -63,8 +63,12 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Caption profiles | **done** | Save/load/delete in the Auto-Captioner panel; stored in `config.toml` (divergence from QSettings JSON) |
 | Compare prompts dialog | **done** | A/B prompts on selected images, side-by-side, never modifies captions |
 
+## Image list
+
+- **Grid view** (List/Grid toggle) and **multi-selection** (Ctrl-click toggle,
+  Shift-click range) are done. Tag presets and Compare Prompts act on the
+  whole selection.
+
 ## Remaining gaps
 
-- Grid view of the image list (single-column list only)
 - Autocomplete most-used counts
-- True multi-selection in the image list

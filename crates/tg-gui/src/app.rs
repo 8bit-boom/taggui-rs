@@ -61,6 +61,13 @@ pub struct TagGuiApp {
     pub images: Vec<ImageEntry>,
     pub folder: Option<PathBuf>,
     pub selected: Option<usize>,
+    /// Extra multi-selection (Ctrl/Shift-click), always including
+    /// `selected` when non-empty. Indices into `images`.
+    pub multi_selected: std::collections::BTreeSet<usize>,
+    /// Anchor for Shift-click range selection (position in `images`).
+    pub select_anchor: Option<usize>,
+    /// Image list shown as a thumbnail grid instead of a single column.
+    pub grid_view: bool,
     /// Filter text as typed; `filter_parsed` is the parsed result.
     pub filter_text: String,
     pub filter_parsed: Option<Filter>,
@@ -153,6 +160,9 @@ impl TagGuiApp {
             images: Vec::new(),
             folder: None,
             selected: None,
+            multi_selected: Default::default(),
+            select_anchor: None,
+            grid_view: false,
             filter_text: String::new(),
             filter_parsed: None,
             tag_edit_text: String::new(),
@@ -300,6 +310,8 @@ impl TagGuiApp {
                 self.thumbnails.clear();
                 self.viewer_image = None;
                 self.selected = None;
+                self.multi_selected.clear();
+                self.select_anchor = None;
                 self.undo_stack.clear();
                 self.redo_stack.clear();
                 self.apply_filter();
@@ -339,6 +351,8 @@ impl TagGuiApp {
                 self.thumbnails.clear();
                 self.viewer_image = None;
                 self.selected = None;
+                self.multi_selected.clear();
+                self.select_anchor = None;
                 self.apply_filter();
                 self.log(format!(
                     "Converted: reloaded {count} images from {}",
@@ -386,6 +400,65 @@ impl TagGuiApp {
             }
         } else if let Some(&first) = self.visible_indices.first() {
             self.selected = Some(first);
+        }
+        let visible: std::collections::HashSet<usize> =
+            self.visible_indices.iter().copied().collect();
+        self.multi_selected.retain(|index| visible.contains(index));
+        if self.multi_selected.len() < 2 {
+            self.multi_selected.clear();
+        } else if let Some(selected) = self.selected {
+            self.multi_selected.insert(selected);
+        }
+    }
+
+    /// Images the batch actions (presets, compare) apply to: the
+    /// multi-selection if there is one, else the single selection.
+    pub fn selection_targets(&self) -> Vec<usize> {
+        if self.multi_selected.len() > 1 {
+            self.multi_selected.iter().copied().collect()
+        } else {
+            self.selected.into_iter().collect()
+        }
+    }
+
+    /// Click handling shared by the list and grid views: plain click
+    /// selects one, Ctrl toggles, Shift selects the range from the anchor
+    /// (over the filtered display order).
+    pub fn click_image(&mut self, index: usize, ctrl: bool, shift: bool) {
+        if shift {
+            let anchor = self.select_anchor.or(self.selected).unwrap_or(index);
+            let pos = |i: usize| self.visible_indices.iter().position(|&v| v == i);
+            if let (Some(a), Some(b)) = (pos(anchor), pos(index)) {
+                let (lo, hi) = (a.min(b), a.max(b));
+                self.multi_selected = self.visible_indices[lo..=hi].iter().copied().collect();
+            }
+            self.select(index);
+            if self.multi_selected.len() < 2 {
+                self.multi_selected.clear();
+            }
+        } else if ctrl {
+            let mut set = self.multi_selected.clone();
+            if set.is_empty() {
+                set.extend(self.selected);
+            }
+            if !set.remove(&index) {
+                set.insert(index);
+                self.select_anchor = Some(index);
+                self.select(index);
+            } else if self.selected == Some(index) {
+                if let Some(&other) = set.iter().next() {
+                    self.select(other);
+                }
+            }
+            self.multi_selected = if set.len() > 1 {
+                set
+            } else {
+                Default::default()
+            };
+        } else {
+            self.multi_selected.clear();
+            self.select_anchor = Some(index);
+            self.select(index);
         }
     }
 
@@ -1161,5 +1234,42 @@ impl eframe::App for TagGuiApp {
         let _ = self
             .settings
             .save(&tg_core::settings::default_config_path());
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    fn app_with(n: usize) -> TagGuiApp {
+        let mut app = TagGuiApp::new(Settings::default());
+        app.images = (0..n)
+            .map(|i| ImageEntry {
+                path: PathBuf::from(format!("/nonexistent/{i}.png")),
+                dimensions: None,
+                tags: Vec::new(),
+                file_size: None,
+                has_caption_file: false,
+                thumbnail: None,
+            })
+            .collect();
+        app.visible_indices = (0..n).collect();
+        app
+    }
+
+    #[test]
+    fn ctrl_and_shift_selection() {
+        let mut app = app_with(6);
+        app.click_image(1, false, false);
+        app.click_image(3, true, false);
+        assert_eq!(app.selection_targets(), vec![1, 3]);
+        app.click_image(1, true, false); // toggle off
+        assert_eq!(app.selection_targets(), vec![3]);
+        assert_eq!(app.selected, Some(3));
+        app.click_image(2, false, false);
+        app.click_image(5, false, true);
+        assert_eq!(app.selection_targets(), vec![2, 3, 4, 5]);
+        app.click_image(0, false, false);
+        assert_eq!(app.selection_targets(), vec![0]);
     }
 }

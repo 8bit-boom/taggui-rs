@@ -54,6 +54,14 @@ fn sample_indices(app: &TagGuiApp, count: i32) -> Vec<(usize, PathBuf)> {
     // Python uses the image-list selection order; the Rust GUI has a
     // single selection, so start from it and fill up with the following
     // visible images ("Images (first selected)").
+    if app.multi_selected.len() > 1 {
+        return app
+            .multi_selected
+            .iter()
+            .take(count.max(1) as usize)
+            .map(|&index| (index, app.images[index].path.clone()))
+            .collect();
+    }
     let start = app.selected.unwrap_or(0);
     let position = app
         .visible_indices

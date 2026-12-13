@@ -28,7 +28,7 @@ JoyCaption GGUFs) with GPU offload; WD taggers run via ONNX Runtime.
 The transformers-only features (SageAttention, bitsandbytes,
 safetensors checkpoints) stay in the Python app by design.
 
-Not yet ported: grid view, autocomplete usage counts, multi-select in the image list.
+Not yet ported: autocomplete usage counts.
 
 ### Windows build requirements (handled by install.bat)
 
