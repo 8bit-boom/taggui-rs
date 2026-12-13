@@ -69,6 +69,9 @@ pub struct TagGuiApp {
     /// Image list shown as a thumbnail grid instead of a single column.
     pub grid_view: bool,
     pub settings_open: bool,
+    /// Prompt template picker selections (model, purpose, captioner).
+    pub template_pick: (usize, usize, usize),
+    pub ai_compare: crate::ai_compare_dialog::AiCompareState,
     pub chains: crate::chains::ChainState,
     pub chain_save_prompt: bool,
     /// When set, captioning runs over exactly these images (model chains).
@@ -176,6 +179,8 @@ impl TagGuiApp {
             select_anchor: None,
             grid_view: false,
             settings_open: false,
+            template_pick: (0, 0, 0),
+            ai_compare: Default::default(),
             chains: Default::default(),
             chain_save_prompt: false,
             caption_targets_override: None,
@@ -1297,6 +1302,7 @@ impl eframe::App for TagGuiApp {
         super::convert::summary_window(ctx, self);
         super::compare::window(ctx, self);
         super::chains::window(ctx, self);
+        super::ai_compare_dialog::window(ctx, self);
         super::settings_dialog::settings_window(ctx, self);
     }
 

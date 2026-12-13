@@ -412,6 +412,39 @@ pub fn capture_caption_settings(app: &crate::app::TagGuiApp) -> CaptionSettings 
     }
 }
 
+fn backend_key(backend: crate::app::CaptionBackend) -> &'static str {
+    match backend {
+        crate::app::CaptionBackend::RemoteApi => "remote",
+        crate::app::CaptionBackend::LocalGguf => "local",
+        crate::app::CaptionBackend::WdTagger => "wd_tagger",
+    }
+}
+
+/// Per-model settings (`CaptionSettingsForm.on_model_changed`): the form
+/// already shows the new backend; save the outgoing backend's snapshot
+/// (taken with its backend field) and restore the incoming backend's own
+/// saved settings, if it has any.
+pub fn switch_backend_settings(
+    app: &mut crate::app::TagGuiApp,
+    previous: crate::app::CaptionBackend,
+) {
+    let incoming = app.backend;
+    app.backend = previous;
+    let outgoing = capture_caption_settings(app);
+    app.backend = incoming;
+    app.settings
+        .backend_settings
+        .insert(backend_key(previous).to_owned(), outgoing);
+    if let Some(saved) = app
+        .settings
+        .backend_settings
+        .get(backend_key(incoming))
+        .cloned()
+    {
+        apply_caption_settings(app, &saved);
+    }
+}
+
 /// Apply a saved profile to the form widgets.
 pub fn apply_caption_settings(app: &mut crate::app::TagGuiApp, saved: &CaptionSettings) {
     use crate::app::CaptionBackend;

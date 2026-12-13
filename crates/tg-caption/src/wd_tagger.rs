@@ -301,7 +301,7 @@ mod tests {
         let path = dir.path().join("img.png");
         // 10x20 red image with a transparent left half -> white.
         let mut image = image::RgbaImage::new(10, 20);
-        for (x, y, pixel) in image.enumerate_pixels_mut() {
+        for (x, _y, pixel) in image.enumerate_pixels_mut() {
             *pixel = if x < 5 {
                 image::Rgba([255, 0, 0, 128])
             } else {
@@ -334,7 +334,7 @@ mod tests {
             "c".into(),
             "d".into(),
         ];
-        let rating = vec![2usize];
+        let rating = [2usize];
         let probabilities = [0.9f32, 0.3, 0.99, 0.8, 0.7];
         let settings = WdTaggerSettings {
             min_probability: 0.35,

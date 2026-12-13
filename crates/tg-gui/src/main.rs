@@ -1,5 +1,6 @@
 //! taggui-rs entry point: loads settings and starts the eframe app.
 
+mod ai_compare_dialog;
 mod app;
 mod chains;
 mod compare;
@@ -10,6 +11,7 @@ mod presets;
 mod settings_dialog;
 mod tag_list;
 
+#[cfg(not(test))]
 use tg_core::settings::{default_config_path, Settings};
 
 // `cargo test` on a binary crate builds main.rs as a test harness, which

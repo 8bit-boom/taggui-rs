@@ -83,12 +83,13 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Token counter in the tag editor | **done** | |
 | Prompt template variables `{tags}` `{name}` `{folder}`/`{directory}` (escapable) | **done** | `tg-core::prompt_vars`; applied per image in remote, local and compare runs |
 | Model Chains (save/load/delete, add/remove/reorder steps, run) | **done** | Steps are full captioning-settings snapshots; runner reuses the normal captioning runs and restores the form afterwards. A step that fails for every image stops the chain (Python asks) |
+| Prompt template picker (target model x purpose x captioner suffix) | **done** | Was only a library before; now in the Auto-Captioner panel |
+| AI Compare (prompt x preset sweep, judge LLM ranking, Apply Winner, Unsloth detection) | **done** | `tg-caption::ai_compare` (unit-tested) + dialog. Judge = OpenAI-compatible server only; the in-app GGUF judge source is not ported |
+| Per-model settings (switching backend saves/restores that backend's settings) | **done** | Keyed by backend (remote / local / WD tagger), since there is no transformers model list |
 | Captioning acts on the multi-selection | **done** | Falls back to filtered images with a single selection |
 
 ## Remaining gaps
 
-- **AI Compare** (judge-LLM ranking of prompt/preset candidates, Unsloth detection) - not ported
-- **Per-model settings snapshots** (switching model restores that model's settings) - not ported; profiles cover the manual case
 - **Load presets**, **Unload Model**, **multi-GPU parallel**, **torch.compile / KV-cache / attention picker / pixel budget** - n/a or transformers-specific
 - Autocomplete uses prefix matching; Python's `QCompleter` default is also prefix matching, so no gap
 - Drag-and-drop tag reordering, View > Reset Window Layout

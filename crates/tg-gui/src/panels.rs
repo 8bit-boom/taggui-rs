@@ -23,6 +23,9 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
             if ui.button("Model Chains...").clicked() {
                 crate::chains::open(app);
             }
+            if ui.button("AI Compare...").clicked() {
+                crate::ai_compare_dialog::open(app);
+            }
             if ui.button("Compare Prompts...").clicked() {
                 crate::compare::open(app);
             }
@@ -307,6 +310,7 @@ pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
                 format!("No GPU detected - build: {build_backend}")
             };
             ui.small(status);
+            let previous_backend = app.backend;
             egui::ComboBox::from_id_salt("backend")
                 .selected_text(app.backend.as_str())
                 .show_ui(ui, |ui| {
@@ -318,6 +322,9 @@ pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
                         ui.selectable_value(&mut app.backend, backend, backend.as_str());
                     }
                 });
+            if app.backend != previous_backend {
+                crate::presets::switch_backend_settings(app, previous_backend);
+            }
             ui.separator();
             match app.backend {
                 crate::app::CaptionBackend::RemoteApi => {
@@ -359,21 +366,80 @@ fn remote_api_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     });
 }
 
+/// Target image-generation models of the prompt template library
+/// (`PROMPT_TEMPLATE_MODELS`, in Python's order).
+pub const TEMPLATE_MODELS: [&str; 6] = [
+    "SDXL",
+    "Flux.1",
+    "Flux.2",
+    "Z-Image",
+    "Krea 2 Turbo",
+    "Anima",
+];
+
+/// `insert_prompt_template`: template for model + purpose, plus the
+/// captioning-model suffix when one is chosen.
+pub fn build_template_prompt(model: &str, purpose: &str, captioner: &str) -> Option<String> {
+    let template = tg_caption::prompt_templates::prompt_template(model, purpose)?;
+    Some(
+        match tg_caption::prompt_templates::captioner_suffix(captioner) {
+            Some(suffix) => format!("{template} {suffix}"),
+            None => template.to_owned(),
+        },
+    )
+}
+
+fn prompt_template_picker(ui: &mut egui::Ui, app: &mut TagGuiApp) {
+    use tg_caption::prompt_templates::{CAPTIONERS, PURPOSES};
+    let (mut model, mut purpose, mut captioner) = app.template_pick;
+    egui::ComboBox::from_id_salt("tpl_model")
+        .selected_text(TEMPLATE_MODELS[model])
+        .show_ui(ui, |ui| {
+            for (i, name) in TEMPLATE_MODELS.iter().enumerate() {
+                ui.selectable_value(&mut model, i, *name);
+            }
+        });
+    egui::ComboBox::from_id_salt("tpl_purpose")
+        .selected_text(PURPOSES[purpose])
+        .show_ui(ui, |ui| {
+            for (i, name) in PURPOSES.iter().enumerate() {
+                ui.selectable_value(&mut purpose, i, *name);
+            }
+        });
+    egui::ComboBox::from_id_salt("tpl_captioner")
+        .selected_text(CAPTIONERS[captioner])
+        .show_ui(ui, |ui| {
+            for (i, name) in CAPTIONERS.iter().enumerate() {
+                ui.selectable_value(&mut captioner, i, *name);
+            }
+        });
+    app.template_pick = (model, purpose, captioner);
+    if ui.button("Insert prompt template").clicked() {
+        if let Some(prompt) = build_template_prompt(
+            TEMPLATE_MODELS[model],
+            PURPOSES[purpose],
+            CAPTIONERS[captioner],
+        ) {
+            app.caption_prompt = prompt;
+        }
+    }
+}
+
 /// One-click sampling presets, ported from
 /// `auto_captioning/generation_presets.py` (the parameters this app
 /// exposes; `min_new_tokens`/`num_beams`/`no_repeat_ngram_size` are
 /// transformers-only).
-struct GenerationPreset {
-    name: &'static str,
+pub struct GenerationPreset {
+    pub name: &'static str,
     hint: &'static str,
-    max_tokens: u32,
-    temperature: f64,
-    top_k: u32,
-    top_p: f64,
-    repetition_penalty: f64,
+    pub max_tokens: u32,
+    pub temperature: f64,
+    pub top_k: u32,
+    pub top_p: f64,
+    pub repetition_penalty: f64,
 }
 
-const GENERATION_PRESETS: [GenerationPreset; 2] = [
+pub const GENERATION_PRESETS: [GenerationPreset; 2] = [
     GenerationPreset {
         name: "Qwen3-VL / Qwen3.5",
         hint: "Qwen's recommended sampling; generous token budget so a <think> block doesn't truncate the caption",
@@ -397,6 +463,9 @@ const GENERATION_PRESETS: [GenerationPreset; 2] = [
 fn generation_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     ui.label("Prompt");
     ui.add(egui::TextEdit::multiline(&mut app.caption_prompt).desired_rows(3));
+    ui.end_row();
+    ui.label("Prompt template");
+    ui.vertical(|ui| prompt_template_picker(ui, app));
     ui.end_row();
     ui.label("Max tokens");
     ui.add(egui::DragValue::new(&mut app.max_tokens).range(1..=2000));
@@ -627,4 +696,20 @@ pub fn log_panel(ctx: &egui::Context, app: &mut TagGuiApp) {
                     }
                 });
         });
+}
+
+#[cfg(test)]
+mod template_tests {
+    use super::*;
+
+    #[test]
+    fn every_target_has_every_purpose() {
+        for model in TEMPLATE_MODELS {
+            for purpose in tg_caption::prompt_templates::PURPOSES {
+                assert!(build_template_prompt(model, purpose, "(none)").is_some());
+            }
+        }
+        let with_suffix = build_template_prompt("SDXL", "General", "JoyCaption").unwrap();
+        assert!(with_suffix.ends_with("do not moralize, refuse, or add disclaimers."));
+    }
 }

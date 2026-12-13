@@ -50,7 +50,7 @@ pub struct CompareState {
     show_results: bool,
 }
 
-fn sample_indices(app: &TagGuiApp, count: i32) -> Vec<(usize, PathBuf)> {
+pub fn sample_indices(app: &TagGuiApp, count: i32) -> Vec<(usize, PathBuf)> {
     // Python uses the image-list selection order; the Rust GUI has a
     // single selection, so start from it and fill up with the following
     // visible images ("Images (first selected)").
