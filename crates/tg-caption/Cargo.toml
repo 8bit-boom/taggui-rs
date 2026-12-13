@@ -30,11 +30,9 @@ reqwest = { version = "0.12", default-features = false, features = [
 # The C sources are built with cmake at compile time; enable this
 # crate's `cuda`/`vulkan` features (or install.bat does it for you when
 # it finds the toolchain) for GPU support. local.rs uses the raw
-# llama-cpp-sys-2 bindings; the high-level llama-cpp-2 wrapper is kept
-# only to guarantee the `mtmd` feature is enabled on the sys crate
-# (its bindings expose the mtmd_* API used by local.rs).
-llama-cpp-2 = { version = "0.1.161", features = ["mtmd"] }
-llama-cpp-sys-2 = "0.1.161"
+# llama-cpp-sys-2 bindings directly; the `mtmd` feature lives on the
+# sys crate itself, so the high-level llama-cpp-2 wrapper is not needed.
+llama-cpp-sys-2 = { version = "0.1.161", features = ["mtmd"] }
 ort = { version = "2.0.0-rc.15", features = ["download-binaries", "ndarray"] }
 ndarray = "0.17"
 csv = "1"
