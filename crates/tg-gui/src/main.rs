@@ -6,6 +6,7 @@ mod convert;
 mod extras;
 mod panels;
 mod presets;
+mod runner;
 
 use tg_core::settings::{default_config_path, Settings};
 

@@ -3,16 +3,13 @@
 //! (right), Auto-Captioner settings (right, below).
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
 use egui::{ColorImage, Key, TextureHandle, TextureOptions};
-use tg_caption::client::{caption_image, EndpointConfig, GenerationParams};
 use tg_caption::hf;
-use tg_caption::local::{self, LocalModelConfig, LocalProgress};
-use tg_caption::wd_tagger::{WdTagger, WdTaggerError, WdTaggerSettings};
 use tg_core::filter::Filter;
 use tg_core::image_entry::ImageEntry;
 use tg_core::settings::Settings;
@@ -108,9 +105,10 @@ pub struct TagGuiApp {
     pub generation_preset_index: usize,
     pub load_preset_index: usize,
     caption_results: mpsc::Receiver<CaptionResult>,
-    caption_result_sender: Option<mpsc::Sender<CaptionResult>>,
+    /// Worker threads of the current run; the run ends when every image
+    /// reported or every worker returned (cancel / run-level error).
+    pub caption_workers: Vec<thread::JoinHandle<()>>,
     pub caption_cancel: Arc<AtomicBool>,
-    pub caption_total: Arc<AtomicUsize>,
     pub caption_running: bool,
     pub caption_started_at: Option<std::time::Instant>,
     pub caption_failures: Vec<(String, String)>,
@@ -208,9 +206,8 @@ impl TagGuiApp {
             generation_preset_index: 0,
             load_preset_index: 0,
             caption_results: caption_rx,
-            caption_result_sender: None,
+            caption_workers: Vec::new(),
             caption_cancel: Arc::new(AtomicBool::new(false)),
-            caption_total: Arc::new(AtomicUsize::new(0)),
             caption_running: false,
             caption_started_at: None,
             caption_failures: Vec::new(),
@@ -674,17 +671,56 @@ impl TagGuiApp {
             .clone();
     }
 
-    /// Start a captioning run with the selected backend over the visible
-    /// images.
     pub fn start_captioning(&mut self) {
         if self.caption_running {
             return;
         }
-        match self.backend {
-            CaptionBackend::RemoteApi => self.start_remote_captioning(),
-            CaptionBackend::LocalGguf => self.start_local_captioning(),
-            CaptionBackend::WdTagger => self.start_wd_captioning(),
+        let settings = crate::presets::capture_caption_settings(self);
+        let target_count = self.caption_run_target_count();
+        if target_count == 0 {
+            self.log("Select at least one image first.");
+            return;
         }
+        let targets: Vec<(usize, PathBuf)> = self
+            .visible_indices
+            .iter()
+            .take(target_count)
+            .map(|&index| (index, self.images[index].path.clone()))
+            .collect();
+        let (sender, receiver) = mpsc::channel();
+        self.caption_results = receiver;
+        self.caption_cancel = Arc::new(AtomicBool::new(false));
+        let separator = self.settings.effective_tag_separator();
+        let started = match crate::runner::spawn_caption_run(
+            crate::runner::RunOptions {
+                settings: &settings,
+                prompt: None,
+                tag_separator: &separator,
+                targets,
+            },
+            self.caption_cancel.clone(),
+            sender,
+        ) {
+            Ok(started) => started,
+            Err(message) => {
+                self.log(message);
+                return;
+            }
+        };
+        for line in started.log_lines {
+            self.log(line);
+        }
+        if self.test_run_count > 0 {
+            self.log(format!(
+                "Test run: captioning the first {target_count} images"
+            ));
+        }
+        self.caption_workers = started.workers;
+        self.caption_running = true;
+        self.caption_started_at = Some(std::time::Instant::now());
+        self.caption_failures.clear();
+        self.caption_done_count = 0;
+        self.caption_target_count = target_count;
     }
 
     /// How many images the next run would target (test-run truncation
@@ -699,234 +735,91 @@ impl TagGuiApp {
         }
     }
 
-    /// Start a WD tagger run (local ONNX, sequential).
-    fn start_wd_captioning(&mut self) {
-        let model_path = self.wd_model_path.trim().to_owned();
-        if model_path.is_empty() || !Path::new(&model_path).is_file() {
-            self.log("Set a valid WD tagger model.onnx path first                 (download one from the Model Manager).");
+    fn ingest_caption_result(&mut self, result: CaptionResult) {
+        if result.index >= self.images.len() {
+            // Run-level failure (e.g. the model could not be loaded).
+            if let Some(error) = result.error {
+                self.caption_failures
+                    .push((String::from("(model load)"), error));
+            }
             return;
         }
-        let settings = WdTaggerSettings {
-            min_probability: self.wd_min_probability,
-            max_tags: self.wd_max_tags,
-            tags_to_exclude: self
-                .wd_tags_to_exclude
-                .split(',')
-                .map(|tag| tag.trim().replace('_', " "))
-                .filter(|tag| !tag.is_empty())
-                .collect(),
-        };
-        let separator = self.settings.effective_tag_separator();
-        let targets: Vec<(usize, PathBuf)> = self
-            .visible_indices
-            .iter()
-            .take(self.caption_run_target_count())
-            .map(|&index| (index, self.images[index].path.clone()))
-            .collect();
-        self.caption_cancel = Arc::new(AtomicBool::new(false));
-        self.caption_running = true;
-        self.caption_started_at = Some(std::time::Instant::now());
-        self.caption_failures.clear();
-        self.caption_done_count = 0;
-        self.caption_target_count = targets.len();
-        let cancel = self.caption_cancel.clone();
-        let caption_sender = self.caption_result_sender.clone();
-        let position = self.caption_position;
-        thread::spawn(move || {
-            let mut tagger = match WdTagger::load(Path::new(&model_path)) {
-                Ok(tagger) => tagger,
-                Err(error) => {
-                    if let Some(sender) = caption_sender {
-                        let _ = sender.send(CaptionResult {
-                            index: 0,
-                            caption: None,
-                            error: Some(error.to_string()),
-                            elapsed_seconds: 0.0,
-                        });
-                    }
-                    return;
-                }
-            };
-            for (index, path) in targets {
-                if cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                let started = std::time::Instant::now();
-                let (caption, error) = match tagger.generate_tags(&path, &settings) {
-                    Ok(tags) => {
-                        let caption = tags
-                            .iter()
-                            .map(|(tag, _)| tag.as_str())
-                            .collect::<Vec<&str>>()
-                            .join(&separator);
-                        (Some(caption), None)
-                    }
-                    Err(error @ WdTaggerError::Image { .. }) => (None, Some(error.to_string())),
-                    Err(error) => (None, Some(error.to_string())),
-                };
-                let _ = position;
-                if let Some(sender) = &caption_sender {
-                    let _ = sender.send(CaptionResult {
-                        index,
-                        caption,
-                        error,
-                        elapsed_seconds: started.elapsed().as_secs_f64(),
-                    });
-                }
+        self.caption_done_count += 1;
+        match (result.caption, result.error) {
+            (Some(caption), _) => {
+                let name = self.images[result.index]
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let elapsed = result.elapsed_seconds;
+                self.log(format!("{name} ({elapsed:.1} s): {caption}"));
+                self.apply_caption(result.index, &caption);
             }
-        });
-    }
-
-    /// Start a local GGUF captioning run (sequential on one thread).
-    fn start_local_captioning(&mut self) {
-        let model_path = self.local_model_path.trim().to_owned();
-        if model_path.is_empty() || !Path::new(&model_path).is_file() {
-            self.log("Set a valid GGUF model path first (download one via                 the Model Manager).");
-            return;
-        }
-        let mmproj = self.local_mmproj_path.trim().to_owned();
-        let config = LocalModelConfig {
-            model_path: PathBuf::from(&model_path),
-            mmproj_path: if mmproj.is_empty() {
-                None
-            } else {
-                Some(PathBuf::from(mmproj))
-            },
-            n_gpu_layers: self.local_gpu_layers,
-            n_ctx: 4096,
-            n_threads: 0,
-        };
-        let params = self.generation_params();
-        let prompt = self.caption_prompt.clone();
-        let separator_for_results = self.settings.effective_tag_separator();
-        let _ = separator_for_results;
-        let targets: Vec<(usize, PathBuf)> = self
-            .visible_indices
-            .iter()
-            .take(self.caption_run_target_count())
-            .map(|&index| (index, self.images[index].path.clone()))
-            .collect();
-        self.caption_cancel = Arc::new(AtomicBool::new(false));
-        self.caption_running = true;
-        self.caption_started_at = Some(std::time::Instant::now());
-        self.caption_failures.clear();
-        self.caption_done_count = 0;
-        self.caption_target_count = targets.len();
-        let cancel = self.caption_cancel.clone();
-        let caption_sender = self.caption_result_sender.clone();
-        thread::spawn(move || {
-            local::run_local_captioning(
-                targets,
-                &config,
-                &prompt,
-                &params,
-                &cancel,
-                |progress: LocalProgress| {
-                    if let Some(sender) = &caption_sender {
-                        let _ = sender.send(CaptionResult {
-                            index: progress.index,
-                            caption: progress.caption,
-                            error: progress.error,
-                            elapsed_seconds: progress.elapsed_seconds,
-                        });
-                    }
-                },
-            );
-        });
-    }
-
-    pub fn generation_params(&self) -> GenerationParams {
-        GenerationParams {
-            max_tokens: self.max_tokens,
-            do_sample: self.do_sample,
-            temperature: self.temperature,
-            top_k: self.top_k,
-            top_p: self.top_p,
-            repetition_penalty: self.repetition_penalty,
-            min_new_tokens: self.min_new_tokens,
-            disable_thinking: self.disable_thinking,
+            (None, Some(error)) => {
+                self.caption_failures.push((
+                    self.images[result.index]
+                        .path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    error,
+                ));
+            }
+            (None, None) => {}
         }
     }
 
-    /// Start a remote endpoint run (concurrent requests).
-    fn start_remote_captioning(&mut self) {
-        let config = EndpointConfig {
-            base_url: self.api_base_url.clone(),
-            api_key: Some(self.api_key.clone()),
-            model_name: Some(self.api_model_name.clone()),
+    /// Ends the current run: joins workers, logs the summary, and emits
+    /// the Python finish alert (log-only, skipped on cancel).
+    fn finish_caption_run(&mut self, completed: bool) {
+        for handle in self.caption_workers.drain(..) {
+            let _ = handle.join();
+        }
+        self.caption_running = false;
+        let elapsed = self
+            .caption_started_at
+            .map(|started| started.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        let per_image = if self.caption_done_count > 0 {
+            elapsed / self.caption_done_count as f64
+        } else {
+            0.0
         };
-        // Fail fast like the Python app: resolve the server-side model
-        // name before spawning anything.
-        let model = match config.resolve_model_name() {
-            Ok(model) => model,
-            Err(error) => {
-                self.log(format!("Cannot start captioning: {error}"));
-                return;
-            }
-        };
-        self.log(format!(
-            "Captioning with {model} on {} images",
-            self.visible_indices.len()
-        ));
-        let (sender, _receiver) = mpsc::channel();
-        // Keep a clone alive in the app (dropped when the run ends); the
-        // workers get their own clones.
-        self.caption_result_sender = Some(sender.clone());
-        self.caption_cancel = Arc::new(AtomicBool::new(false));
-        self.caption_total = Arc::new(AtomicUsize::new(0));
-        self.caption_running = true;
-        self.caption_started_at = Some(std::time::Instant::now());
-        self.caption_failures.clear();
-        self.caption_done_count = 0;
-        let mut targets = self.visible_indices.clone();
-        if self.test_run_count > 0 {
-            targets.truncate(self.test_run_count);
+        let canceled = self.caption_cancel.load(Ordering::Relaxed);
+        if completed {
             self.log(format!(
-                "Test run: captioning the first {} images",
-                targets.len()
+                "Finished captioning {} images in {elapsed:.1} s \
+                ({per_image:.1} s/image); {} failed",
+                self.caption_done_count,
+                self.caption_failures.len()
+            ));
+            if self.caption_show_alert {
+                if self.caption_done_count > 0
+                    && self.caption_failures.len() >= self.caption_done_count
+                {
+                    self.log(
+                        "An error occurred during captioning. \
+                        See the console for more information.",
+                    );
+                } else {
+                    self.log("Captioning has finished.");
+                }
+            }
+        } else if canceled {
+            self.log(format!(
+                "Captioning canceled after {} images",
+                self.caption_done_count
+            ));
+        } else {
+            self.log(format!(
+                "Captioning stopped after {} images (run-level error)",
+                self.caption_done_count
             ));
         }
-        self.caption_target_count = targets.len();
-        let items: Vec<(usize, PathBuf)> = targets
-            .into_iter()
-            .map(|index| (index, self.images[index].path.clone()))
-            .collect();
-        let queue = Arc::new(Mutex::new(VecDeque::from(items)));
-        let params = Arc::new(self.generation_params());
-        let cancel = self.caption_cancel.clone();
-        let total = self.caption_total.clone();
-        let prompt = self.caption_prompt.clone();
-        let batch_size = self.batch_size.clamp(1, 64);
-        for _ in 0..batch_size {
-            let queue = queue.clone();
-            let cancel = cancel.clone();
-            let total = total.clone();
-            let sender = sender.clone();
-            let config = config.clone();
-            let params = params.clone();
-            let prompt = prompt.clone();
-            thread::spawn(move || loop {
-                if cancel.load(Ordering::Relaxed) {
-                    return;
-                }
-                let Some((index, path)) = queue.lock().unwrap().pop_front() else {
-                    return;
-                };
-                let started = std::time::Instant::now();
-                let result = caption_image(&config, &path, &prompt, &params);
-                let _ = total.fetch_add(1, Ordering::Relaxed);
-                let (caption, error) = match result {
-                    Ok(caption) => (Some(caption), None),
-                    Err(error) => (None, Some(error.to_string())),
-                };
-                let _ = sender.send(CaptionResult {
-                    index,
-                    caption,
-                    error,
-                    elapsed_seconds: started.elapsed().as_secs_f64(),
-                });
-            });
-        }
+        self.caption_show_alert = false;
     }
 
     pub fn stop_captioning(&mut self) {
@@ -975,73 +868,27 @@ impl TagGuiApp {
             self.viewer_image = Some((loaded.index, handle));
         }
         // Caption results.
-        let mut results = Vec::new();
-        while let Ok(result) = self.caption_results.try_recv() {
-            results.push(result);
-        }
-        for result in results {
-            self.caption_done_count += 1;
-            match (result.caption, result.error) {
-                (Some(caption), _) => {
-                    let name = self.images[result.index].path.display().to_string();
-                    let elapsed = result.elapsed_seconds;
-                    self.log(format!(
-                        "{} ({elapsed:.1} s): {caption}",
-                        self.images[result.index]
-                            .path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                    ));
-                    self.apply_caption(result.index, &caption);
-                    let _ = name;
-                }
-                (None, Some(error)) => {
-                    self.caption_failures.push((
-                        self.images[result.index]
-                            .path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned(),
-                        error,
-                    ));
-                }
-                (None, None) => {}
+        if self.caption_running {
+            let mut results = Vec::new();
+            while let Ok(result) = self.caption_results.try_recv() {
+                results.push(result);
             }
-        }
-        if self.caption_running && self.caption_done_count >= self.caption_target_count {
-            self.caption_running = false;
-            let elapsed = self
-                .caption_started_at
-                .map(|started| started.elapsed().as_secs_f64())
-                .unwrap_or(0.0);
-            let per_image = if self.caption_done_count > 0 {
-                elapsed / self.caption_done_count as f64
-            } else {
-                0.0
-            };
-            self.log(format!(
-                "Finished captioning {} images in {elapsed:.1} s \
-                ({per_image:.1} s/image); {} failed",
-                self.caption_done_count,
-                self.caption_failures.len()
-            ));
-            // Python `show_alert` QMessageBox at thread finish, skipped on
-            // cancel; egui has no modal alert, so it lands in the log.
-            if self.caption_show_alert && !self.caption_cancel.load(Ordering::Relaxed) {
-                if self.caption_done_count > 0
-                    && self.caption_failures.len() >= self.caption_done_count
-                {
-                    self.log(
-                        "An error occurred during captioning. \
-                        See the console for more information.",
-                    );
-                } else {
-                    self.log("Captioning has finished.");
-                }
+            for result in results {
+                self.ingest_caption_result(result);
             }
-            self.caption_show_alert = false;
+            let all_reported = self.caption_done_count >= self.caption_target_count;
+            let workers_done = self
+                .caption_workers
+                .iter()
+                .all(|handle| handle.is_finished());
+            if all_reported || workers_done {
+                // A worker can enqueue its last result the instant before
+                // `is_finished` flips; drain once more before closing.
+                while let Ok(result) = self.caption_results.try_recv() {
+                    self.ingest_caption_result(result);
+                }
+                self.finish_caption_run(all_reported);
+            }
         }
         // Kick background decode jobs.
         self.pump_decode_queues();

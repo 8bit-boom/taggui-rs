@@ -76,7 +76,8 @@ impl AutocompleteList {
                 entries.push((tag.to_string(), count));
             }
         }
-        entries.sort_by(|a, b| b.1.cmp(&a.1));
+        // Stable, count-descending (Python's `sort(reverse=True)`).
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.1));
         Some(Self { entries })
     }
 }
