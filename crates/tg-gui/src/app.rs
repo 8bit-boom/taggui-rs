@@ -157,6 +157,12 @@ pub struct TagGuiApp {
     pub compare: crate::compare::CompareState,
     /// Convert Images dialog state.
     pub convert: crate::convert::ConvertState,
+    /// Model Chains dialog state.
+    pub chain: crate::chains::ChainState,
+    /// True when the open caption-confirmation modal belongs to a model
+    /// chain run (Python: the chain dialog reuses the same confirmation
+    /// but ignores the alert choice).
+    pub caption_confirm_runs_chain: bool,
 }
 
 impl TagGuiApp {
@@ -240,6 +246,8 @@ impl TagGuiApp {
             profile_delete_confirm: false,
             convert: crate::convert::ConvertState::default(),
             compare: crate::compare::CompareState::default(),
+            chain: crate::chains::ChainState::default(),
+            caption_confirm_runs_chain: false,
         };
         app.setup_gpu();
         app
@@ -1055,6 +1063,7 @@ impl eframe::App for TagGuiApp {
         super::convert::convert_window(ctx, self);
         super::convert::summary_window(ctx, self);
         super::compare::window(ctx, self);
+        super::chains::window(ctx, self);
         super::panels::caption_confirm_window(ctx, self);
     }
 

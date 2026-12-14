@@ -29,6 +29,9 @@ pub struct Settings {
     /// Saved captioning profiles, keyed by name (Python stores these as a
     /// JSON blob in QSettings; here they live in config.toml).
     pub caption_profiles: std::collections::BTreeMap<String, CaptionSettings>,
+    /// Saved model chains: name -> ordered caption-settings steps
+    /// (Python stores JSON in QSettings key `model_chains`).
+    pub model_chains: std::collections::BTreeMap<String, Vec<CaptionSettings>>,
     /// Directory where downloaded captioning models are stored.
     pub models_directory_path: String,
     /// Sampling knobs for caption generation (Python's advanced-captioning
@@ -138,6 +141,7 @@ impl Default for Settings {
             saved_filters: std::collections::BTreeMap::new(),
             tag_presets: Vec::new(),
             caption_profiles: std::collections::BTreeMap::new(),
+            model_chains: std::collections::BTreeMap::new(),
             models_directory_path: String::new(),
             top_k: 50,
             top_p: 1.0,
@@ -215,6 +219,21 @@ mod tests {
         assert_eq!(loaded.font_size, 20);
         assert_eq!(loaded.tag_separator, ",");
         assert!(loaded.show_alert_when_captioning_finished);
+    }
+
+    #[test]
+    fn model_chains_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut settings = Settings::default();
+        settings.model_chains.insert(
+            "wd then qwen".to_string(),
+            vec![CaptionSettings::default(), CaptionSettings::default()],
+        );
+        settings.save(&path).unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded, settings);
+        assert_eq!(loaded.model_chains["wd then qwen"].len(), 2);
     }
 
     #[test]

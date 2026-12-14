@@ -192,6 +192,15 @@ pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
         .show(ctx, |ui| {
             ui.heading("Auto-Captioner");
             crate::presets::profiles_row(ui, app);
+            ui.horizontal(|ui| {
+                // Python refuses to open the chain dialog while a normal
+                // captioning run shares the model cache.
+                let response =
+                    ui.add_enabled(!app.caption_running, egui::Button::new("Model Chains..."));
+                if response.clicked() {
+                    crate::chains::open(app);
+                }
+            });
             // GPU status line.
             let build_backend = tg_caption::gpu::gpu_backend();
             let nvidia_count = app.gpus.iter().filter(|gpu| gpu.is_nvidia).count();
@@ -417,7 +426,10 @@ fn run_controls(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             if ui.button("Stop Captioning").clicked() {
                 app.stop_captioning();
             }
-        } else if ui.button("Start Captioning").clicked() {
+        } else if ui
+            .add_enabled(!app.chain.running, egui::Button::new("Start Captioning"))
+            .clicked()
+        {
             // Python `generate_captions`: more than one image -> confirm
             // first; a single image starts without the dialog or alert.
             if app.caption_run_target_count() > 1 {
@@ -473,12 +485,20 @@ pub fn caption_confirm_window(ctx: &egui::Context, app: &mut TagGuiApp) {
             }
             ui.horizontal(|ui| {
                 if ui.button("Yes").clicked() {
-                    app.caption_show_alert = app.caption_confirm_show_alert;
                     app.caption_confirm_open = false;
-                    app.start_captioning();
+                    if app.caption_confirm_runs_chain {
+                        // The chain dialog ignores the alert choice
+                        // (Python `model_chain_dialog.py`).
+                        app.caption_confirm_runs_chain = false;
+                        crate::chains::begin_run(app);
+                    } else {
+                        app.caption_show_alert = app.caption_confirm_show_alert;
+                        app.start_captioning();
+                    }
                 }
                 if ui.button("No").clicked() {
                     app.caption_confirm_open = false;
+                    app.caption_confirm_runs_chain = false;
                 }
             });
         });
