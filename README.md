@@ -10,7 +10,7 @@ See [PORT_STATUS.md](PORT_STATUS.md) for exactly what is ported and
 [PORT_GUIDE.md](PORT_GUIDE.md) for how the port is verified against the
 Python app.
 
-## Status: early MVP
+## Status: feature parity
 
 - **Data layer (tg-core)**: complete and golden-parity-tested against the
   Python app - sidecar read/write (byte-identical), tag operations, the
