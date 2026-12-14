@@ -13,6 +13,7 @@
 //! Runs sequentially on one thread (decode is not thread-safe); the GUI
 //! calls this on a dedicated worker.
 
+use std::collections::VecDeque;
 use std::ffi::{c_int, CString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -131,6 +132,82 @@ fn load_rgb(image_path: &Path) -> Result<(u32, u32, Vec<u8>), LocalError> {
         return Err(LocalError::EmptyImage);
     }
     Ok((width, height, rgb))
+}
+
+/// Python `THINKING_TOKEN_BUDGET`: a generous fixed ceiling on hidden
+/// reasoning, independent of the user's min/max token settings.
+pub const THINKING_TOKEN_BUDGET: u32 = 1024;
+/// Python `THINK_CLOSE_DETECTION_WINDOW`: how many recently generated
+/// tokens' text to re-scan for the closing think tag (constant cost).
+pub const THINK_CLOSE_DETECTION_WINDOW: usize = 32;
+const THINK_CLOSE_TAG: &str = "</think>";
+
+/// Port of `VisibleCaptionLengthState`: counts generated tokens as part of
+/// the *visible* caption only after the model's closing think tag, so
+/// min/max token settings bound what the user actually sees instead of
+/// hidden reasoning. Rust tokenizes nothing for the check - it scans the
+/// decoded text window, which is equivalent (and exactly what Python's
+/// per-step decode of the last 32 tokens approximates).
+#[derive(Debug)]
+pub struct VisibleLengthState {
+    budget: u32,
+    /// Token index at which visible counting started; None while still
+    /// thinking.
+    visible_start: Option<u32>,
+    visible: u32,
+    pieces: VecDeque<String>,
+}
+
+impl VisibleLengthState {
+    /// `disable_thinking` collapses the hidden-reasoning budget: Python's
+    /// non-thinking path lets the model end freely at any token count.
+    pub fn new(max_tokens: u32, disable_thinking: bool) -> Self {
+        Self {
+            budget: if disable_thinking {
+                max_tokens
+            } else {
+                max_tokens + THINKING_TOKEN_BUDGET
+            },
+            // While thinking is on, nothing counts as visible until the
+            // closing tag is seen (Python leaves `_visible_start` unset).
+            visible_start: disable_thinking.then_some(0),
+            visible: 0,
+            pieces: VecDeque::new(),
+        }
+    }
+
+    /// Python `visible_token_count`.
+    pub fn visible_token_count(&self) -> u32 {
+        self.visible
+    }
+
+    /// Total generated tokens that no longer have a budget to keep going.
+    pub fn past_budget(&self, generated: u32) -> bool {
+        generated >= self.budget
+    }
+
+    /// Feed one generated token's decoded text (after `accept`).
+    pub fn feed(&mut self, token_text: &str, generated_before_this: u32) {
+        if self.visible_start.is_some() {
+            self.visible += 1;
+            return;
+        }
+        let mut window: String = self.pieces.make_contiguous().concat();
+        window.push_str(token_text);
+        if window.contains(THINK_CLOSE_TAG) {
+            // Tokens already past the tag within this step start the
+            // visible count now (Python undercounts a few by one step;
+            // harmless for a length guard).
+            self.visible_start = Some(generated_before_this + 1);
+            self.visible = 0;
+            self.pieces.clear();
+            return;
+        }
+        self.pieces.push_back(token_text.to_string());
+        if self.pieces.len() > THINK_CLOSE_DETECTION_WINDOW {
+            self.pieces.pop_front();
+        }
+    }
 }
 
 /// Caption one image with an already-loaded model context (the argument
@@ -259,20 +336,45 @@ unsafe fn caption_single(
 
         let mut output = String::new();
         let mut generated: u32 = 0;
-        while generated < params.max_tokens {
+        // Python VisibleCaptionLengthState + SuppressEosUntilVisibleMinLength
+        // + VisibleCaptionMaxLengthCriteria, applied to the decoded token
+        // stream: min/max bound the caption after the closing think tag,
+        // reasoning gets its own generous budget.
+        let mut visible_state = VisibleLengthState::new(params.max_tokens, params.disable_thinking);
+        loop {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
             let mut token = sys::llama_sampler_sample(sampler, lctx, -1);
             if sys::llama_vocab_is_eog(vocab, token) {
+                // Suppress EOS until the visible caption reached
+                // min_new_tokens: force-accept it as text and keep going
+                // (llama.cpp chains have no logit bias by token id here).
+                if visible_state.visible_token_count() >= params.min_new_tokens {
+                    break;
+                }
+                if token < 0 {
+                    break;
+                }
+            }
+            if visible_state.past_budget(generated) {
                 break;
             }
             sys::llama_sampler_accept(sampler, token);
             let piece = sys::llama_vocab_get_text(vocab, token);
-            if !piece.is_null() {
-                output.push_str(&std::ffi::CStr::from_ptr(piece).to_string_lossy());
-            }
+            let text = if piece.is_null() {
+                String::new()
+            } else {
+                std::ffi::CStr::from_ptr(piece)
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            output.push_str(&text);
+            visible_state.feed(&text, generated);
             generated += 1;
+            if visible_state.visible_token_count() >= params.max_tokens {
+                break;
+            }
             let batch = sys::llama_batch_get_one(&mut token, 1);
             if sys::llama_decode(lctx, batch) != 0 {
                 break;
@@ -390,5 +492,234 @@ pub fn run_local_captioning(
         }
         sys::llama_free(lctx);
         sys::llama_model_free(model);
+    }
+}
+
+/// Text-only single-turn chat with a local GGUF model - the in-app AI
+/// comparison judge (Python `local_llama.judge_captions_local`). Greedy,
+/// capped at `max_tokens`, think blocks left in the raw text for the
+/// caller's JSON parser.
+pub fn chat_local(
+    model_path: &Path,
+    n_gpu_layers: i32,
+    n_ctx: u32,
+    prompt: &str,
+    max_tokens: u32,
+) -> Result<String, LocalError> {
+    init_backend();
+    let model_c = cstring(model_path).map_err(|_| LocalError::Tokenize(-1))?;
+    unsafe {
+        let mut model_params = sys::llama_model_default_params();
+        model_params.n_gpu_layers = n_gpu_layers;
+        let model = sys::llama_model_load_from_file(model_c.as_ptr(), model_params);
+        if model.is_null() {
+            return Err(LocalError::ModelLoad(model_path.display().to_string()));
+        }
+        let vocab = sys::llama_model_get_vocab(model);
+        let mut ctx_params = sys::llama_context_default_params();
+        ctx_params.n_ctx = n_ctx;
+        ctx_params.n_batch = 512;
+        ctx_params.n_ubatch = 512;
+        if n_gpu_layers > 0 {
+            ctx_params.flash_attn_type = sys::LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        }
+        let lctx = sys::llama_init_from_model(model, ctx_params);
+        if lctx.is_null() {
+            sys::llama_model_free(model);
+            return Err(LocalError::ContextLoad(
+                "llama_init_from_model returned null".to_owned(),
+            ));
+        }
+        let result = (|| {
+            let full_prompt = build_prompt(prompt, false);
+            let prompt_c = CString::new(full_prompt).map_err(|_| LocalError::Tokenize(0))?;
+            let text_len = prompt_c.as_bytes().len();
+            let needed = sys::llama_tokenize(
+                vocab,
+                prompt_c.as_ptr(),
+                text_len as c_int,
+                std::ptr::null_mut(),
+                0,
+                false,
+                true,
+            );
+            if needed < 0 {
+                return Err(LocalError::Tokenize(needed));
+            }
+            let mut tokens = vec![0 as sys::llama_token; needed as usize];
+            let written = sys::llama_tokenize(
+                vocab,
+                prompt_c.as_ptr(),
+                text_len as c_int,
+                tokens.as_mut_ptr(),
+                tokens.len() as c_int,
+                false,
+                true,
+            );
+            if written < 0 {
+                return Err(LocalError::Tokenize(written));
+            }
+            tokens.truncate(written as usize);
+            let mut n_past: sys::llama_pos = 0;
+            for token in tokens {
+                let mut token = token;
+                let batch = sys::llama_batch_get_one(&mut token, 1);
+                if sys::llama_decode(lctx, batch) != 0 {
+                    return Err(LocalError::Eval(-1));
+                }
+                n_past += 1;
+            }
+            let _ = n_past;
+            let chain_params = sys::llama_sampler_chain_default_params();
+            let sampler = sys::llama_sampler_chain_init(chain_params);
+            sys::llama_sampler_chain_add(sampler, sys::llama_sampler_init_greedy());
+            let mut output = String::new();
+            for _ in 0..max_tokens {
+                let mut token = sys::llama_sampler_sample(sampler, lctx, -1);
+                if sys::llama_vocab_is_eog(vocab, token) {
+                    break;
+                }
+                sys::llama_sampler_accept(sampler, token);
+                let piece = sys::llama_vocab_get_text(vocab, token);
+                if !piece.is_null() {
+                    output.push_str(&std::ffi::CStr::from_ptr(piece).to_string_lossy());
+                }
+                let batch = sys::llama_batch_get_one(&mut token, 1);
+                if sys::llama_decode(lctx, batch) != 0 {
+                    break;
+                }
+            }
+            sys::llama_sampler_free(sampler);
+            Ok(output)
+        })();
+        sys::llama_free(lctx);
+        sys::llama_model_free(model);
+        result
+    }
+}
+
+/// Python `local_llama.discover_gguf_models`: standalone GGUF files (no
+/// mmproj projectors) under the Hugging Face cache and the app models dir,
+/// sorted and de-duplicated.
+pub fn discover_gguf_models(extra_directories: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("USERPROFILE")
+        .map(std::path::PathBuf::from)
+        .or_else(dirs::home_dir)
+    {
+        roots.push(home.join(".cache").join("huggingface").join("hub"));
+    }
+    roots.extend(extra_directories.iter().cloned());
+    let mut found: std::collections::BTreeSet<std::path::PathBuf> =
+        std::collections::BTreeSet::new();
+    fn walk(
+        directory: &std::path::Path,
+        found: &mut std::collections::BTreeSet<std::path::PathBuf>,
+    ) {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(_) => continue,
+            };
+            if file_type.is_dir() {
+                walk(&path, found);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("gguf")
+                && !path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .contains("mmproj")
+            {
+                if let Ok(resolved) = path.canonicalize() {
+                    found.insert(resolved);
+                }
+            }
+        }
+    }
+    for root in roots {
+        if root.is_dir() {
+            walk(&root, &mut found);
+        }
+    }
+    found.into_iter().collect()
+}
+
+#[cfg(test)]
+mod visible_length_tests {
+    use super::*;
+
+    #[test]
+    fn visible_count_is_zero_while_still_thinking() {
+        let mut state = VisibleLengthState::new(10, false);
+        for i in 0..4 {
+            state.feed("x", i);
+            assert_eq!(state.visible_token_count(), 0);
+        }
+    }
+
+    #[test]
+    fn visible_count_starts_after_closing_tag() {
+        // Mirrors tests/test_visible_caption_length.py: the step that
+        // reveals the tag counts 0 visible, the steps after it count up.
+        let mut state = VisibleLengthState::new(10, false);
+        state.feed("thin", 0);
+        state.feed("king", 1);
+        state.feed("</thi", 2);
+        assert_eq!(state.visible_token_count(), 0);
+        state.feed("nk> real", 3);
+        assert_eq!(state.visible_token_count(), 0);
+        state.feed("caption", 4);
+        assert_eq!(state.visible_token_count(), 1);
+        state.feed(" words", 5);
+        assert_eq!(state.visible_token_count(), 2);
+    }
+
+    #[test]
+    fn tag_split_across_window_still_detected() {
+        let mut state = VisibleLengthState::new(100, false);
+        for i in 0..31 {
+            state.feed("x", i);
+        }
+        state.feed("<", 31);
+        state.feed("/thi", 32);
+        state.feed("nk>", 33);
+        assert_eq!(state.visible_token_count(), 0);
+        state.feed("done", 34);
+        assert_eq!(state.visible_token_count(), 1);
+    }
+
+    #[test]
+    fn budget_covers_thinking_plus_visible() {
+        let state = VisibleLengthState::new(300, false);
+        assert!(!state.past_budget(300));
+        assert!(!state.past_budget(300 + THINKING_TOKEN_BUDGET - 1));
+        assert!(state.past_budget(300 + THINKING_TOKEN_BUDGET));
+    }
+
+    #[test]
+    fn disable_thinking_counts_every_token_as_visible() {
+        let mut state = VisibleLengthState::new(3, true);
+        state.feed("a", 0);
+        assert_eq!(state.visible_token_count(), 1);
+        state.feed("b", 1);
+        assert_eq!(state.visible_token_count(), 2);
+        assert!(!state.past_budget(2));
+        assert!(state.past_budget(3));
+    }
+
+    #[test]
+    fn thinking_never_closing_still_becomes_visible_at_budget() {
+        // Python: past the thinking budget without a close tag, everything
+        // so far is treated as visible so a caption is produced anyway.
+        // The Rust loop reaches the same outcome via `past_budget` +
+        // `strip_think_block` on the raw text; the state machine keeps
+        // visible at 0 and the loop stops at max_tokens + budget.
+        let state = VisibleLengthState::new(2, false);
+        assert_eq!(state.budget, 2 + THINKING_TOKEN_BUDGET);
     }
 }

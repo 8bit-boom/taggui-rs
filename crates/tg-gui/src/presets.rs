@@ -400,6 +400,11 @@ pub fn capture_caption_settings(app: &crate::app::TagGuiApp) -> CaptionSettings 
         temperature: app.temperature,
         test_run_count: app.test_run_count,
         caption_position: app.caption_position.as_str().to_string(),
+        top_k: app.top_k,
+        top_p: app.top_p,
+        repetition_penalty: app.repetition_penalty,
+        min_new_tokens: app.min_new_tokens,
+        disable_thinking: app.disable_thinking,
         local_model_path: app.local_model_path.clone(),
         local_mmproj_path: app.local_mmproj_path.clone(),
         local_gpu_layers: app.local_gpu_layers,
@@ -429,6 +434,11 @@ pub fn apply_caption_settings(app: &mut crate::app::TagGuiApp, saved: &CaptionSe
     app.test_run_count = saved.test_run_count;
     app.caption_position = tg_core::tags::CaptionPosition::from_str_opt(&saved.caption_position)
         .unwrap_or(app.caption_position);
+    app.top_k = saved.top_k;
+    app.top_p = saved.top_p;
+    app.repetition_penalty = saved.repetition_penalty;
+    app.min_new_tokens = saved.min_new_tokens;
+    app.disable_thinking = saved.disable_thinking;
     app.local_model_path = saved.local_model_path.clone();
     app.local_mmproj_path = saved.local_mmproj_path.clone();
     app.local_gpu_layers = saved.local_gpu_layers;
@@ -436,4 +446,42 @@ pub fn apply_caption_settings(app: &mut crate::app::TagGuiApp, saved: &CaptionSe
     app.wd_min_probability = saved.wd_min_probability;
     app.wd_max_tags = saved.wd_max_tags;
     app.wd_tags_to_exclude = saved.wd_tags_to_exclude.clone();
+}
+
+/// Python `auto_captioner.py::apply_generation_preset`: copy the preset's
+/// sampling values onto the form. `num_beams`/`length_penalty`/
+/// `no_repeat_ngram_size` have no llama.cpp sampler equivalent (documented
+/// divergence) and are skipped.
+pub fn apply_generation_preset(
+    app: &mut crate::app::TagGuiApp,
+    preset: &tg_caption::presets::GenerationPreset,
+) {
+    app.min_new_tokens = preset.min_new_tokens;
+    app.max_tokens = preset.max_new_tokens;
+    app.do_sample = preset.do_sample;
+    app.temperature = preset.temperature;
+    app.top_k = preset.top_k;
+    app.top_p = preset.top_p;
+    app.repetition_penalty = preset.repetition_penalty;
+    app.log(format!("Applied generation preset \"{}\".", preset.name));
+}
+
+/// Python `auto_captioner.py::apply_load_preset`, restricted to keys the
+/// GGUF stack honors: batch size, thinking toggle, and cpu-offload ->
+/// zero GPU layers. Quantization/attention knobs are transformers-only
+/// (GGUF quant choice lives in the file the user picked).
+pub fn apply_load_preset(
+    app: &mut crate::app::TagGuiApp,
+    preset: &tg_caption::presets::LoadPreset,
+) {
+    if let Some(batch_size) = preset.batch_size {
+        app.batch_size = batch_size;
+    }
+    if let Some(disable_thinking) = preset.disable_thinking {
+        app.disable_thinking = disable_thinking;
+    }
+    if preset.cpu_offload == Some(true) {
+        app.local_gpu_layers = 0;
+    }
+    app.log(format!("Applied load preset \"{}\".", preset.name));
 }

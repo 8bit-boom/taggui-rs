@@ -1,0 +1,205 @@
+//! Snapshot-driven captioning runs, shared by the main captioner, the
+//! Compare Prompts dialog, model chains, and AI comparison. One entry
+//! point per backend dispatch (formerly three private `start_*_captioning`
+//! methods on `TagGuiApp`), parameterized by a `CaptionSettings` snapshot
+//! instead of live app fields so a run keeps the settings it started with.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use tg_caption::client::{caption_image, EndpointConfig, GenerationParams};
+use tg_caption::local::{self, LocalModelConfig};
+use tg_caption::wd_tagger::{WdTagger, WdTaggerSettings};
+use tg_core::settings::CaptionSettings;
+
+use crate::app::CaptionResult;
+
+pub struct RunOptions<'a> {
+    /// The full form snapshot for this run.
+    pub settings: &'a CaptionSettings,
+    /// Overrides the snapshot's prompt (Compare Prompts passes A/B here).
+    pub prompt: Option<&'a str>,
+    /// Joins WD tagger output, like the main app run.
+    pub tag_separator: &'a str,
+    pub targets: Vec<(usize, PathBuf)>,
+}
+
+pub struct RunStart {
+    pub workers: Vec<JoinHandle<()>>,
+    /// Lines the caller should log (resolved model name, ...).
+    pub log_lines: Vec<String>,
+}
+
+/// Spawn the worker threads for one run. Validation failures that Python
+/// raises before starting return `Err` with the user-facing message.
+pub fn spawn_caption_run(
+    options: RunOptions<'_>,
+    cancel: Arc<AtomicBool>,
+    sender: Sender<CaptionResult>,
+) -> Result<RunStart, String> {
+    let settings = options.settings;
+    let prompt = options.prompt.unwrap_or(&settings.prompt).to_string();
+    let params = GenerationParams {
+        max_tokens: settings.max_tokens,
+        do_sample: settings.do_sample,
+        temperature: settings.temperature,
+        top_k: settings.top_k,
+        top_p: settings.top_p,
+        repetition_penalty: settings.repetition_penalty,
+        min_new_tokens: settings.min_new_tokens,
+        disable_thinking: settings.disable_thinking,
+    };
+    let targets = options.targets;
+    let mut log_lines = Vec::new();
+    let workers: Vec<JoinHandle<()>> = match settings.backend.as_str() {
+        "local" => {
+            let model_path = settings.local_model_path.trim().to_owned();
+            if model_path.is_empty() || !Path::new(&model_path).is_file() {
+                return Err(
+                    "Set a valid GGUF model path first (download one via the Model Manager)."
+                        .to_string(),
+                );
+            }
+            let mmproj = settings.local_mmproj_path.trim().to_owned();
+            let config = LocalModelConfig {
+                model_path: PathBuf::from(&model_path),
+                mmproj_path: if mmproj.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(mmproj))
+                },
+                n_gpu_layers: settings.local_gpu_layers,
+                n_ctx: 4096,
+                n_threads: 0,
+            };
+            vec![std::thread::spawn(move || {
+                local::run_local_captioning(
+                    targets,
+                    &config,
+                    &prompt,
+                    &params,
+                    &cancel,
+                    |progress| {
+                        let _ = sender.send(CaptionResult {
+                            index: progress.index,
+                            caption: progress.caption,
+                            error: progress.error,
+                            elapsed_seconds: progress.elapsed_seconds,
+                        });
+                    },
+                );
+            })]
+        }
+        "wd_tagger" => {
+            let model_path = settings.wd_model_path.trim().to_owned();
+            if model_path.is_empty() || !Path::new(&model_path).is_file() {
+                return Err("Set a valid WD tagger model.onnx path first \
+                     (download one from the Model Manager)."
+                    .to_string());
+            }
+            let wd_settings = WdTaggerSettings {
+                min_probability: settings.wd_min_probability,
+                max_tags: settings.wd_max_tags,
+                tags_to_exclude: settings
+                    .wd_tags_to_exclude
+                    .split(',')
+                    .map(|tag| tag.trim().replace('_', " "))
+                    .filter(|tag| !tag.is_empty())
+                    .collect(),
+            };
+            let separator = options.tag_separator.to_owned();
+            vec![std::thread::spawn(move || {
+                let mut tagger = match WdTagger::load(Path::new(&model_path)) {
+                    Ok(tagger) => tagger,
+                    Err(error) => {
+                        let _ = sender.send(CaptionResult {
+                            index: usize::MAX,
+                            caption: None,
+                            error: Some(error.to_string()),
+                            elapsed_seconds: 0.0,
+                        });
+                        return;
+                    }
+                };
+                for (index, path) in targets {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let started = std::time::Instant::now();
+                    let (caption, error) = match tagger.generate_tags(&path, &wd_settings) {
+                        Ok(tags) => (
+                            Some(
+                                tags.iter()
+                                    .map(|(tag, _)| tag.as_str())
+                                    .collect::<Vec<&str>>()
+                                    .join(&separator),
+                            ),
+                            None,
+                        ),
+                        Err(error) => (None, Some(error.to_string())),
+                    };
+                    let _ = sender.send(CaptionResult {
+                        index,
+                        caption,
+                        error,
+                        elapsed_seconds: started.elapsed().as_secs_f64(),
+                    });
+                }
+            })]
+        }
+        _ => {
+            let config = EndpointConfig {
+                base_url: settings.api_base_url.clone(),
+                api_key: Some(settings.api_key.clone()),
+                model_name: Some(settings.api_model_name.clone()),
+            };
+            // Fail fast like the Python app: resolve the server-side
+            // model name before spawning anything.
+            let model = config
+                .resolve_model_name()
+                .map_err(|error| format!("Cannot start captioning: {error}"))?;
+            log_lines.push(format!(
+                "Captioning with {model} on {} images",
+                targets.len()
+            ));
+            let queue = Arc::new(Mutex::new(VecDeque::from(targets)));
+            let batch_size = settings.batch_size.clamp(1, 64);
+            let params = Arc::new(params);
+            (0..batch_size)
+                .map(|_| {
+                    let queue = queue.clone();
+                    let cancel = cancel.clone();
+                    let sender = sender.clone();
+                    let config = config.clone();
+                    let params = params.clone();
+                    let prompt = prompt.clone();
+                    std::thread::spawn(move || loop {
+                        if cancel.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let Some((index, path)) = queue.lock().unwrap().pop_front() else {
+                            return;
+                        };
+                        let started = std::time::Instant::now();
+                        let (caption, error) = match caption_image(&config, &path, &prompt, &params)
+                        {
+                            Ok(caption) => (Some(caption), None),
+                            Err(error) => (None, Some(error.to_string())),
+                        };
+                        let _ = sender.send(CaptionResult {
+                            index,
+                            caption,
+                            error,
+                            elapsed_seconds: started.elapsed().as_secs_f64(),
+                        });
+                    })
+                })
+                .collect()
+        }
+    };
+    Ok(RunStart { workers, log_lines })
+}

@@ -192,6 +192,22 @@ pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
         .show(ctx, |ui| {
             ui.heading("Auto-Captioner");
             crate::presets::profiles_row(ui, app);
+            ui.horizontal(|ui| {
+                // Python refuses to open the chain dialog while a normal
+                // captioning run shares the model cache.
+                let response =
+                    ui.add_enabled(!app.caption_running, egui::Button::new("Model Chains..."));
+                if response.clicked() {
+                    crate::chains::open(app);
+                }
+                let ai_response = ui.add_enabled(
+                    !app.caption_running && !app.chain.running,
+                    egui::Button::new("AI Compare..."),
+                );
+                if ai_response.clicked() {
+                    crate::ai_compare::open(app);
+                }
+            });
             // GPU status line.
             let build_backend = tg_caption::gpu::gpu_backend();
             let nvidia_count = app.gpus.iter().filter(|gpu| gpu.is_nvidia).count();
@@ -314,6 +330,49 @@ fn generation_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             }
         });
     ui.end_row();
+    // Python: "Apply Preset" / "Apply" next to the preset pickers.
+    ui.label("Generation preset");
+    ui.horizontal(|ui| {
+        let names: Vec<&str> = tg_caption::presets::GENERATION_PRESETS
+            .iter()
+            .map(|preset| preset.name)
+            .collect();
+        let index = app
+            .generation_preset_index
+            .min(names.len().saturating_sub(1));
+        egui::ComboBox::from_id_salt("generation_preset")
+            .selected_text(names[index])
+            .show_ui(ui, |ui| {
+                for (i, name) in names.iter().enumerate() {
+                    ui.selectable_value(&mut app.generation_preset_index, i, *name);
+                }
+            });
+        if ui.button("Apply").clicked() {
+            let preset = tg_caption::presets::GENERATION_PRESETS[index];
+            crate::presets::apply_generation_preset(app, &preset);
+        }
+    });
+    ui.end_row();
+    ui.label("Load preset");
+    ui.horizontal(|ui| {
+        let names: Vec<&str> = tg_caption::presets::LOAD_PRESETS
+            .iter()
+            .map(|preset| preset.name)
+            .collect();
+        let index = app.load_preset_index.min(names.len().saturating_sub(1));
+        egui::ComboBox::from_id_salt("load_preset")
+            .selected_text(names[index])
+            .show_ui(ui, |ui| {
+                for (i, name) in names.iter().enumerate() {
+                    ui.selectable_value(&mut app.load_preset_index, i, *name);
+                }
+            });
+        if ui.button("Apply").clicked() {
+            let preset = tg_caption::presets::LOAD_PRESETS[index];
+            crate::presets::apply_load_preset(app, &preset);
+        }
+    });
+    ui.end_row();
 }
 
 fn local_gguf_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
@@ -374,8 +433,22 @@ fn run_controls(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             if ui.button("Stop Captioning").clicked() {
                 app.stop_captioning();
             }
-        } else if ui.button("Start Captioning").clicked() {
-            app.start_captioning();
+        } else if ui
+            .add_enabled(
+                !app.chain.running && !app.ai_compare.running,
+                egui::Button::new("Start Captioning"),
+            )
+            .clicked()
+        {
+            // Python `generate_captions`: more than one image -> confirm
+            // first; a single image starts without the dialog or alert.
+            if app.caption_run_target_count() > 1 {
+                app.caption_confirm_show_alert = app.settings.show_alert_when_captioning_finished;
+                app.caption_confirm_open = true;
+            } else {
+                app.caption_show_alert = false;
+                app.start_captioning();
+            }
         }
         if app.caption_running {
             let done = app.caption_done_count;
@@ -394,6 +467,51 @@ fn run_controls(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             ui.label(format!("{done} / {total} - ETA {eta:.0} s"));
         }
     });
+}
+
+/// "Caption N selected images?" confirmation, ported from Python's
+/// `CaptionMultipleImagesDialog`. The alert checkbox persists to settings
+/// on toggle (Python `SettingsBigCheckBox`); its value for this run
+/// decides whether a finish alert is logged.
+pub fn caption_confirm_window(ctx: &egui::Context, app: &mut TagGuiApp) {
+    if !app.caption_confirm_open {
+        return;
+    }
+    egui::Window::new("Generate Captions")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            let count = app.caption_run_target_count();
+            ui.label(format!("Caption {count} selected images?"));
+            let before = app.caption_confirm_show_alert;
+            ui.checkbox(
+                &mut app.caption_confirm_show_alert,
+                "Show alert when finished",
+            );
+            if app.caption_confirm_show_alert != before {
+                app.settings.show_alert_when_captioning_finished = app.caption_confirm_show_alert;
+                crate::presets::persist(app);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Yes").clicked() {
+                    app.caption_confirm_open = false;
+                    if app.caption_confirm_runs_chain {
+                        // The chain dialog ignores the alert choice
+                        // (Python `model_chain_dialog.py`).
+                        app.caption_confirm_runs_chain = false;
+                        crate::chains::begin_run(app);
+                    } else {
+                        app.caption_show_alert = app.caption_confirm_show_alert;
+                        app.start_captioning();
+                    }
+                }
+                if ui.button("No").clicked() {
+                    app.caption_confirm_open = false;
+                    app.caption_confirm_runs_chain = false;
+                }
+            });
+        });
 }
 
 /// Download GGUF / mmproj / ONNX models from the Hugging Face Hub into

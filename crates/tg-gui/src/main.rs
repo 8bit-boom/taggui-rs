@@ -1,11 +1,14 @@
 //! taggui-rs entry point: loads settings and starts the eframe app.
 
+mod ai_compare;
 mod app;
+mod chains;
 mod compare;
 mod convert;
 mod extras;
 mod panels;
 mod presets;
+mod runner;
 
 use tg_core::settings::{default_config_path, Settings};
 
