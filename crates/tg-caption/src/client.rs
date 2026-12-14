@@ -283,6 +283,59 @@ pub fn caption_image(
     Ok(strip_think_block(&content))
 }
 
+/// One text-only chat turn against the endpoint, greedy and capped - the
+/// AI-comparison judge call (Python `judge_captions`). Think blocks are
+/// left in place for the caller's parser, like Python.
+pub fn chat_text(config: &EndpointConfig, prompt: &str) -> Result<String, CaptionError> {
+    let base = config.base_url()?;
+    let model = config.resolve_model_name()?;
+    #[derive(Serialize)]
+    struct TextRequest<'a> {
+        model: &'a str,
+        messages: [TextMessage<'a>; 1],
+        temperature: u32,
+        max_tokens: u32,
+    }
+    #[derive(Serialize)]
+    struct TextMessage<'a> {
+        role: &'a str,
+        content: &'a str,
+    }
+    let payload = TextRequest {
+        model: &model,
+        messages: [TextMessage {
+            role: "user",
+            content: prompt,
+        }],
+        temperature: 0,
+        max_tokens: 2000,
+    };
+    let url = format!("{base}/chat/completions");
+    let mut request = reqwest::blocking::Client::new()
+        .post(&url)
+        .timeout(REQUEST_TIMEOUT)
+        .json(&payload);
+    if let Some(key) = &config.api_key {
+        if !key.trim().is_empty() {
+            request = request.bearer_auth(key.trim());
+        }
+    }
+    let response = request
+        .send()
+        .map_err(|source| CaptionError::Request { url, source })?;
+    let body: ChatResponse = response
+        .json()
+        .map_err(|source| CaptionError::UnexpectedResponse(source.to_string()))?;
+    let content = body
+        .choices
+        .first()
+        .and_then(|choice| choice.message.content.clone())
+        .ok_or_else(|| {
+            CaptionError::UnexpectedResponse(serde_json::to_string(&body).unwrap_or_default())
+        })?;
+    Ok(content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

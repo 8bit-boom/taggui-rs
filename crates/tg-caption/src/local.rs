@@ -495,6 +495,160 @@ pub fn run_local_captioning(
     }
 }
 
+/// Text-only single-turn chat with a local GGUF model - the in-app AI
+/// comparison judge (Python `local_llama.judge_captions_local`). Greedy,
+/// capped at `max_tokens`, think blocks left in the raw text for the
+/// caller's JSON parser.
+pub fn chat_local(
+    model_path: &Path,
+    n_gpu_layers: i32,
+    n_ctx: u32,
+    prompt: &str,
+    max_tokens: u32,
+) -> Result<String, LocalError> {
+    init_backend();
+    let model_c = cstring(model_path).map_err(|_| LocalError::Tokenize(-1))?;
+    unsafe {
+        let mut model_params = sys::llama_model_default_params();
+        model_params.n_gpu_layers = n_gpu_layers;
+        let model = sys::llama_model_load_from_file(model_c.as_ptr(), model_params);
+        if model.is_null() {
+            return Err(LocalError::ModelLoad(model_path.display().to_string()));
+        }
+        let vocab = sys::llama_model_get_vocab(model);
+        let mut ctx_params = sys::llama_context_default_params();
+        ctx_params.n_ctx = n_ctx;
+        ctx_params.n_batch = 512;
+        ctx_params.n_ubatch = 512;
+        if n_gpu_layers > 0 {
+            ctx_params.flash_attn_type = sys::LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        }
+        let lctx = sys::llama_init_from_model(model, ctx_params);
+        if lctx.is_null() {
+            sys::llama_model_free(model);
+            return Err(LocalError::ContextLoad(
+                "llama_init_from_model returned null".to_owned(),
+            ));
+        }
+        let result = (|| {
+            let full_prompt = build_prompt(prompt, false);
+            let prompt_c = CString::new(full_prompt).map_err(|_| LocalError::Tokenize(0))?;
+            let text_len = prompt_c.as_bytes().len();
+            let needed = sys::llama_tokenize(
+                vocab,
+                prompt_c.as_ptr(),
+                text_len as c_int,
+                std::ptr::null_mut(),
+                0,
+                false,
+                true,
+            );
+            if needed < 0 {
+                return Err(LocalError::Tokenize(needed));
+            }
+            let mut tokens = vec![0 as sys::llama_token; needed as usize];
+            let written = sys::llama_tokenize(
+                vocab,
+                prompt_c.as_ptr(),
+                text_len as c_int,
+                tokens.as_mut_ptr(),
+                tokens.len() as c_int,
+                false,
+                true,
+            );
+            if written < 0 {
+                return Err(LocalError::Tokenize(written));
+            }
+            tokens.truncate(written as usize);
+            let mut n_past: sys::llama_pos = 0;
+            for token in tokens {
+                let mut token = token;
+                let batch = sys::llama_batch_get_one(&mut token, 1);
+                if sys::llama_decode(lctx, batch) != 0 {
+                    return Err(LocalError::Eval(-1));
+                }
+                n_past += 1;
+            }
+            let _ = n_past;
+            let chain_params = sys::llama_sampler_chain_default_params();
+            let sampler = sys::llama_sampler_chain_init(chain_params);
+            sys::llama_sampler_chain_add(sampler, sys::llama_sampler_init_greedy());
+            let mut output = String::new();
+            for _ in 0..max_tokens {
+                let mut token = sys::llama_sampler_sample(sampler, lctx, -1);
+                if sys::llama_vocab_is_eog(vocab, token) {
+                    break;
+                }
+                sys::llama_sampler_accept(sampler, token);
+                let piece = sys::llama_vocab_get_text(vocab, token);
+                if !piece.is_null() {
+                    output.push_str(&std::ffi::CStr::from_ptr(piece).to_string_lossy());
+                }
+                let batch = sys::llama_batch_get_one(&mut token, 1);
+                if sys::llama_decode(lctx, batch) != 0 {
+                    break;
+                }
+            }
+            sys::llama_sampler_free(sampler);
+            Ok(output)
+        })();
+        sys::llama_free(lctx);
+        sys::llama_model_free(model);
+        result
+    }
+}
+
+/// Python `local_llama.discover_gguf_models`: standalone GGUF files (no
+/// mmproj projectors) under the Hugging Face cache and the app models dir,
+/// sorted and de-duplicated.
+pub fn discover_gguf_models(extra_directories: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("USERPROFILE")
+        .map(std::path::PathBuf::from)
+        .or_else(dirs::home_dir)
+    {
+        roots.push(home.join(".cache").join("huggingface").join("hub"));
+    }
+    roots.extend(extra_directories.iter().cloned());
+    let mut found: std::collections::BTreeSet<std::path::PathBuf> =
+        std::collections::BTreeSet::new();
+    fn walk(
+        directory: &std::path::Path,
+        found: &mut std::collections::BTreeSet<std::path::PathBuf>,
+    ) {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(_) => continue,
+            };
+            if file_type.is_dir() {
+                walk(&path, found);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("gguf")
+                && !path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .contains("mmproj")
+            {
+                if let Ok(resolved) = path.canonicalize() {
+                    found.insert(resolved);
+                }
+            }
+        }
+    }
+    for root in roots {
+        if root.is_dir() {
+            walk(&root, &mut found);
+        }
+    }
+    found.into_iter().collect()
+}
+
 #[cfg(test)]
 mod visible_length_tests {
     use super::*;

@@ -40,6 +40,12 @@ def main():
             '[' + ', '.join(rust_str(p) for p in PROMPT_TEMPLATE_PURPOSES)
             + ']'))
     out.append('')
+    out.append('/// Target image-generation models (keys of `PROMPT_TEMPLATES`).')
+    out.append(
+        'pub const MODELS: [&str; %d] = %s;' % (
+            len(PROMPT_TEMPLATES),
+            '[' + ', '.join(rust_str(m) for m in PROMPT_TEMPLATES) + ']'))
+    out.append('')
     out.append('/// `PROMPT_TEMPLATE_CAPTIONERS`')
     out.append(
         'pub const CAPTIONERS: [&str; %d] = %s;' % (

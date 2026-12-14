@@ -200,6 +200,13 @@ pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
                 if response.clicked() {
                     crate::chains::open(app);
                 }
+                let ai_response = ui.add_enabled(
+                    !app.caption_running && !app.chain.running,
+                    egui::Button::new("AI Compare..."),
+                );
+                if ai_response.clicked() {
+                    crate::ai_compare::open(app);
+                }
             });
             // GPU status line.
             let build_backend = tg_caption::gpu::gpu_backend();
@@ -427,7 +434,10 @@ fn run_controls(ui: &mut egui::Ui, app: &mut TagGuiApp) {
                 app.stop_captioning();
             }
         } else if ui
-            .add_enabled(!app.chain.running, egui::Button::new("Start Captioning"))
+            .add_enabled(
+                !app.chain.running && !app.ai_compare.running,
+                egui::Button::new("Start Captioning"),
+            )
             .clicked()
         {
             // Python `generate_captions`: more than one image -> confirm
