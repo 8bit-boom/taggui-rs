@@ -315,12 +315,28 @@ rem this session (MSBuild's CUDA targets need it - the installer's
 rem machine-level value is not visible to a running parent shell).
 set "NVCC_PATH="
 set "CUDA_DIR="
-where nvcc >nul 2>nul
-if %errorlevel% equ 0 (
-    for /f "delims=" %%P in ('where nvcc') do (
-        set "NVCC_PATH=%%P"
-        for %%D in ("%%P\..\..") do set "CUDA_DIR=%%~fD"
-        goto :find_nvcc_done
+rem Several toolkits side by side (e.g. 13.2 + 13.5) break the build: CMake
+rem takes headers from one while MSBuild's CUDA integration uses another
+rem ("CUDA compiler and CUDA toolkit headers are incompatible"). Pin ONE:
+rem the newest standard install (last in name order), else nvcc on PATH.
+for /d %%D in ("C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v*") do (
+    if exist "%%D\bin\nvcc.exe" (
+        set "NVCC_PATH=%%D\bin\nvcc.exe"
+        set "CUDA_DIR=%%D"
+    )
+)
+if not defined CUDA_DIR (
+    where nvcc >nul 2>nul
+    if !errorlevel! equ 0 (
+        for /f "delims=" %%P in ('where nvcc') do (
+            if not defined NVCC_PATH (
+                set "NVCC_PATH=%%P"
+                for %%D in ("%%P\..\..") do set "CUDA_DIR=%%~fD"
+            )
+        )
+    )
+)
+:find_nvcc_done
     )
 )
 for /d %%D in ("C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v*") do (
@@ -337,6 +353,9 @@ if defined CUDA_DIR (
     set "CUDA_VER=!CUDA_VER:.=_!"
     set "CUDA_PATH_!CUDA_VER!=!CUDA_DIR!"
     set "PATH=!CUDA_DIR!\bin;%PATH%"
+    set "CUDAToolkit_ROOT=!CUDA_DIR!"
+    rem Make the Visual Studio generator use exactly this toolkit.
+    if not defined CMAKE_GENERATOR_TOOLSET set "CMAKE_GENERATOR_TOOLSET=cuda=!CUDA_DIR!"
     rem Some winget CUDA installs leave the registry InstallDir value out,
     rem which makes MSBuild's CUDA integration resolve CudaToolkitDir to
     rem empty. Repair it when missing (best-effort; needs admin - the
