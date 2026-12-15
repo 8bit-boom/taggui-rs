@@ -355,8 +355,9 @@ if defined CUDA_DIR (
     set "CUDA_PATH_!CUDA_VER!=!CUDA_DIR!"
     set "PATH=!CUDA_DIR!\bin;%PATH%"
     set "CUDAToolkit_ROOT=!CUDA_DIR!"
-    rem Make the Visual Studio generator use exactly this toolkit.
-    if not defined CMAKE_GENERATOR_TOOLSET set "CMAKE_GENERATOR_TOOLSET=cuda=!CUDA_DIR!"
+    rem NOTE: do not set CMAKE_GENERATOR_TOOLSET - the cmake crate already passes
+    rem -Thost=x64 and the two conflict. CUDA_PATH + CUDAToolkit_ROOT suffice.
+    set "CMAKE_GENERATOR_TOOLSET="
     rem Some winget CUDA installs leave the registry InstallDir value out,
     rem which makes MSBuild's CUDA integration resolve CudaToolkitDir to
     rem empty. Repair it when missing (best-effort; needs admin - the
@@ -430,7 +431,8 @@ if not defined CUDA_DIR exit /b 0
 set "CUDA_MARK=target\cuda_toolkit.txt"
 set "CUDA_OLD="
 if exist "!CUDA_MARK!" set /p CUDA_OLD=<"!CUDA_MARK!"
-if /i not "!CUDA_OLD!"=="!CUDA_DIR!" (
+set "CUDA_NEW=!CUDA_DIR!|cfg2"
+if /i not "!CUDA_OLD!"=="!CUDA_NEW!" (
     for /d %%F in ("target\release\build\llama-cpp-sys-2-*") do (
         if exist "%%F\out\build" (
             echo [build] CUDA toolkit changed - discarding the cached llama.cpp build...
@@ -438,6 +440,6 @@ if /i not "!CUDA_OLD!"=="!CUDA_DIR!" (
         )
     )
     if not exist target mkdir target
-    >"!CUDA_MARK!" echo !CUDA_DIR!
+    >"!CUDA_MARK!" echo !CUDA_NEW!
 )
 exit /b 0
