@@ -69,11 +69,6 @@ pub struct TagGuiApp {
     pub vllm: crate::vllm_server::VllmServer,
     /// Prompt template picker selections (model, purpose, captioner).
     pub template_pick: (usize, usize, usize),
-    pub ai_compare: crate::ai_compare_dialog::AiCompareState,
-    pub chains: crate::chains::ChainState,
-    pub chain_save_prompt: bool,
-    /// When set, captioning runs over exactly these images (model chains).
-    pub caption_targets_override: Option<Vec<usize>>,
     /// Lazily-built CLIP tokenizer for the editor's token counter.
     pub token_counter: Option<tg_core::filter::TokenCounter>,
     pub tag_list: crate::tag_list::TagListState,
@@ -208,10 +203,6 @@ impl TagGuiApp {
             settings_open: false,
             vllm: Default::default(),
             template_pick: (0, 0, 0),
-            ai_compare: Default::default(),
-            chains: Default::default(),
-            chain_save_prompt: false,
-            caption_targets_override: None,
             token_counter: None,
             tag_list: Default::default(),
             applied_appearance: None,
@@ -794,10 +785,10 @@ impl TagGuiApp {
             return;
         }
         let targets: Vec<(usize, PathBuf)> = self
-            .visible_indices
-            .iter()
+            .caption_targets()
+            .into_iter()
             .take(target_count)
-            .map(|&index| (index, self.images[index].path.clone()))
+            .map(|index| (index, self.images[index].path.clone()))
             .collect();
         let (sender, receiver) = mpsc::channel();
         self.caption_results = receiver;
@@ -835,11 +826,33 @@ impl TagGuiApp {
         self.caption_target_count = target_count;
     }
 
+    /// Images a captioning run covers: the multi-selection if there is
+    /// one, otherwise the visible (filtered) images; optionally without
+    /// those that already have tags.
+    pub fn caption_targets(&self) -> Vec<usize> {
+        let base: Vec<usize> = if self.multi_selected.len() > 1 {
+            self.visible_indices
+                .iter()
+                .copied()
+                .filter(|index| self.multi_selected.contains(index))
+                .collect()
+        } else {
+            self.visible_indices.clone()
+        };
+        if self.skip_already_captioned {
+            base.into_iter()
+                .filter(|&index| self.images[index].tags.is_empty())
+                .collect()
+        } else {
+            base
+        }
+    }
+
     /// How many images the next run would target (test-run truncation
     /// included), mirroring Python's `selected_image_count` gate for the
     /// caption confirmation dialog.
     pub fn caption_run_target_count(&self) -> usize {
-        let base = self.visible_indices.len();
+        let base = self.caption_targets().len();
         if self.test_run_count > 0 {
             base.min(self.test_run_count)
         } else {
@@ -1175,6 +1188,7 @@ impl eframe::App for TagGuiApp {
         super::compare::window(ctx, self);
         super::chains::window(ctx, self);
         super::ai_compare::window(ctx, self);
+        super::settings_dialog::settings_window(ctx, self);
         super::panels::caption_confirm_window(ctx, self);
     }
 

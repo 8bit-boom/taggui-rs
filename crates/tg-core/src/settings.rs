@@ -34,6 +34,12 @@ pub struct Settings {
     /// Saved model chains: name -> ordered caption-settings steps
     /// (Python stores JSON in QSettings key `model_chains`).
     pub model_chains: std::collections::BTreeMap<String, Vec<CaptionSettings>>,
+    /// Per-backend settings snapshots (Python: `model_settings`): switching
+    /// the model/backend saves the outgoing form and restores the incoming
+    /// backend's own last settings.
+    pub backend_settings: std::collections::BTreeMap<String, CaptionSettings>,
+    /// Launcher for a local `vllm serve` process.
+    pub vllm: crate::vllm::VllmSettings,
     /// Directory where downloaded captioning models are stored.
     pub models_directory_path: String,
     /// Sampling knobs for caption generation (Python's advanced-captioning
@@ -147,6 +153,8 @@ impl Default for Settings {
             tag_presets: Vec::new(),
             caption_profiles: std::collections::BTreeMap::new(),
             model_chains: std::collections::BTreeMap::new(),
+            backend_settings: std::collections::BTreeMap::new(),
+            vllm: Default::default(),
             models_directory_path: String::new(),
             top_k: 50,
             top_p: 1.0,

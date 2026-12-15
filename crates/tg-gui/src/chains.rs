@@ -142,10 +142,20 @@ pub fn open(app: &mut TagGuiApp) {
 /// multi-image confirmation, or directly for a single image).
 pub fn begin_run(app: &mut TagGuiApp) {
     let state = &mut app.chain;
-    let targets: Vec<(usize, PathBuf)> = app
-        .visible_indices
-        .iter()
-        .map(|&index| (index, app.images[index].path.clone()))
+    // The multi-selection if there is one, else the visible images (the
+    // "skip tagged" option does not apply: later steps need tagged images).
+    let indices: Vec<usize> = if app.multi_selected.len() > 1 {
+        app.visible_indices
+            .iter()
+            .copied()
+            .filter(|index| app.multi_selected.contains(index))
+            .collect()
+    } else {
+        app.visible_indices.clone()
+    };
+    let targets: Vec<(usize, PathBuf)> = indices
+        .into_iter()
+        .map(|index| (index, app.images[index].path.clone()))
         .collect();
     state.targets = targets;
     state.step_index = 0;
@@ -539,7 +549,7 @@ mod tests {
         let long = "a very long prompt that keeps going and going past sixty characters easily\nsecond line";
         let described = describe_step(&step("remote", long, "Insert after last tag"), 2);
         assert!(described.starts_with("2. remote API (Insert after last tag) - \""));
-        assert!(described.contains('\n') == false);
+        assert!(!described.contains('\n'));
         assert!(described.ends_with("...\""));
         // 60 chars of prompt + ellipsis.
         let quoted = described.split("\"").nth(1).unwrap();

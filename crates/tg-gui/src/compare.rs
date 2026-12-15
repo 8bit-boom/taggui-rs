@@ -76,10 +76,6 @@ fn start_next_run(app: &mut TagGuiApp) {
         app.compare.prompt_b.clone()
     };
     let targets = sample_indices(app, app.compare.image_count);
-    let prompts = app.image_prompts(
-        &targets.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
-        &prompt,
-    );
     let cancel = app.compare.cancel.clone();
     let mut settings = crate::presets::capture_caption_settings(app);
     settings.prompt = prompt;

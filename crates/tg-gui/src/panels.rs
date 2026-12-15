@@ -20,12 +20,6 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
             if ui.button("Convert Images...").clicked() {
                 crate::convert::open(app);
             }
-            if ui.button("Model Chains...").clicked() {
-                crate::chains::open(app);
-            }
-            if ui.button("AI Compare...").clicked() {
-                crate::ai_compare_dialog::open(app);
-            }
             if ui.button("Compare Prompts...").clicked() {
                 crate::compare::open(app);
             }
@@ -442,41 +436,6 @@ fn prompt_template_picker(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     }
 }
 
-/// One-click sampling presets, ported from
-/// `auto_captioning/generation_presets.py` (the parameters this app
-/// exposes; `min_new_tokens`/`num_beams`/`no_repeat_ngram_size` are
-/// transformers-only).
-pub struct GenerationPreset {
-    pub name: &'static str,
-    hint: &'static str,
-    pub max_tokens: u32,
-    pub temperature: f64,
-    pub top_k: u32,
-    pub top_p: f64,
-    pub repetition_penalty: f64,
-}
-
-pub const GENERATION_PRESETS: [GenerationPreset; 2] = [
-    GenerationPreset {
-        name: "Qwen3-VL / Qwen3.5",
-        hint: "Qwen's recommended sampling; generous token budget so a <think> block doesn't truncate the caption",
-        max_tokens: 512,
-        temperature: 0.7,
-        top_k: 20,
-        top_p: 0.8,
-        repetition_penalty: 1.0,
-    },
-    GenerationPreset {
-        name: "JoyCaption",
-        hint: "Direct captioner: smaller budget, mild repetition penalty",
-        max_tokens: 300,
-        temperature: 0.6,
-        top_k: 50,
-        top_p: 0.9,
-        repetition_penalty: 1.1,
-    },
-];
-
 fn generation_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     ui.label("Prompt");
     ui.add(egui::TextEdit::multiline(&mut app.caption_prompt).desired_rows(3));
@@ -513,24 +472,6 @@ fn generation_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             .range(0.5..=2.0)
             .speed(0.01),
     );
-    ui.end_row();
-    ui.label("Preset");
-    ui.horizontal(|ui| {
-        for preset in GENERATION_PRESETS {
-            if ui
-                .small_button(preset.name)
-                .on_hover_text(preset.hint)
-                .clicked()
-            {
-                app.max_tokens = preset.max_tokens;
-                app.do_sample = true;
-                app.temperature = preset.temperature;
-                app.settings.top_k = preset.top_k;
-                app.settings.top_p = preset.top_p;
-                app.settings.repetition_penalty = preset.repetition_penalty;
-            }
-        }
-    });
     ui.end_row();
     ui.label("Skip tagged images");
     ui.checkbox(

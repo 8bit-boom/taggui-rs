@@ -36,6 +36,14 @@ pub struct RunStart {
 
 /// Spawn the worker threads for one run. Validation failures that Python
 /// raises before starting return `Err` with the user-facing message.
+/// Expand `{tags}` / `{name}` / `{folder}` for one image. Tags come from
+/// the sidecar on disk, so a model-chain step sees the previous step's
+/// output.
+fn image_prompt(template: &str, path: &Path, separator: &str) -> String {
+    let tags = tg_core::sidecar::read_tags(path, separator).unwrap_or_default();
+    tg_core::prompt_vars::replace_template_variables(template, &tags, path)
+}
+
 pub fn spawn_caption_run(
     options: RunOptions<'_>,
     cancel: Arc<AtomicBool>,
@@ -76,11 +84,19 @@ pub fn spawn_caption_run(
                 n_ctx: 4096,
                 n_threads: 0,
             };
+            let paths: std::collections::HashMap<usize, PathBuf> =
+                targets.iter().cloned().collect();
+            let separator = options.tag_separator.to_owned();
             vec![std::thread::spawn(move || {
                 local::run_local_captioning(
                     targets,
                     &config,
-                    &prompt,
+                    &|index| {
+                        paths
+                            .get(&index)
+                            .map(|path| image_prompt(&prompt, path, &separator))
+                            .unwrap_or_else(|| prompt.clone())
+                    },
                     &params,
                     &cancel,
                     |progress| {
@@ -166,6 +182,7 @@ pub fn spawn_caption_run(
                 "Captioning with {model} on {} images",
                 targets.len()
             ));
+            let separator = options.tag_separator.to_owned();
             let queue = Arc::new(Mutex::new(VecDeque::from(targets)));
             let batch_size = settings.batch_size.clamp(1, 64);
             let params = Arc::new(params);
@@ -177,6 +194,7 @@ pub fn spawn_caption_run(
                     let config = config.clone();
                     let params = params.clone();
                     let prompt = prompt.clone();
+                    let separator = separator.clone();
                     std::thread::spawn(move || loop {
                         if cancel.load(Ordering::Relaxed) {
                             return;
@@ -185,6 +203,7 @@ pub fn spawn_caption_run(
                             return;
                         };
                         let started = std::time::Instant::now();
+                        let prompt = image_prompt(&prompt, &path, &separator);
                         let (caption, error) = match caption_image(&config, &path, &prompt, &params)
                         {
                             Ok(caption) => (Some(caption), None),

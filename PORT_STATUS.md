@@ -24,7 +24,7 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Python feature | Status | Notes |
 |---|---|---|
 | Open folder | **done** | |
-| Image list with thumbnails | **done** | Single-column list (the Python app has no grid view; n/a) |
+| Image list with thumbnails | **done** | List and grid views; Ctrl/Shift-click multi-selection (tag presets, Compare, chains and captioning act on it) |
 | Image viewer (zoom/pan) | **done** | Scroll-zoom, drag-pan |
 | Tag editor with save-on-change | **done** | |
 | Keyboard navigation (Up/Down) | **done** | Ctrl+Z/Y undo/redo |
@@ -72,9 +72,9 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 
 - Finish/cancel alerts and QMessageBox-style prompts are log lines or
   inline dialog states - egui has no blocking dialogs.
-- Chains and comparisons run over the visible (filter-passing) image list
-  starting at the selection; the Python multi-selection has no egui
-  equivalent.
+- Chains, comparisons and captioning run over the multi-selection when
+  there is one (Ctrl/Shift-click), otherwise the visible (filter-passing)
+  image list.
 - Autocomplete count ties break alphabetically (deterministic) instead of
   Python's Counter first-seen order.
 - `num_beams`, `length_penalty`, `no_repeat_ngram_size`, bitsandbytes
@@ -83,3 +83,18 @@ Legend: **done** | partial | deferred | n/a (not applicable)
   stay verbatim in the generated tables).
 - `min_new_tokens` reaches remote servers as OpenAI `min_tokens` only when
   > 1 (exact Python parity); visible-length enforcement is local-only.
+
+## Additions beyond the Python app / extra GUI work
+
+| Feature | Notes |
+|---|---|
+| Settings window | Font size, UI scale, file types, separator (`\n`), autocomplete, models dir, Danbooru CSV, Reset Window Layout; applies live |
+| Tag list editor | Select / delete / reorder (Up/Down), insertion mode + index, multi-image add, token counter |
+| Export Dataset | CSV / JSON / JSONL / tag-frequency CSV / file list with scope picker (`tg-core::export`) |
+| Detailed statistics | Token distribution, duplicate captions, aspect buckets, formats, size, copy report |
+| Prompt template picker | Target model x purpose x captioner suffix |
+| Prompt variables | `{tags}`, `{name}`, `{folder}`/`{directory}` expanded per image in the shared runner (tags read from the sidecar, so chain steps see earlier output) |
+| Per-backend settings | Switching backend saves/restores that backend's form settings |
+| Skip already-tagged images | Also stored in profiles |
+| Launch `vllm serve` | Remote API panel; command building in `tg-core::vllm`, process supervision in `vllm_server.rs`; vLLM is not bundled (Linux/WSL2/Docker, e.g. launcher `wsl vllm`) |
+| `install.bat` CUDA arch | Builds llama.cpp CUDA kernels only for the installed GPU |
