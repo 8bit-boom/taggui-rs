@@ -105,6 +105,7 @@ pub fn start(app: &mut TagGuiApp) {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    tracing::info!(%program, ?args, "starting vllm server");
     match command.spawn() {
         Ok(mut child) => {
             if let Some(out) = child.stdout.take() {
@@ -136,6 +137,7 @@ pub fn start(app: &mut TagGuiApp) {
             });
         }
         Err(error) => {
+            tracing::error!(%program, %error, "could not start vllm");
             app.vllm.status = Status::Failed(format!(
                 "Could not start `{program}`: {error}. Is vLLM installed (Linux/WSL2/Docker)?"
             ));

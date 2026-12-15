@@ -124,3 +124,19 @@ cargo run -p tg-gui
 ## License
 
 GPL-3.0 - this is a port of GPL-3.0 TagGUI.
+
+## Logging
+
+The app writes structured logs to a daily rolling file (last 7 days kept):
+
+- Windows: `%APPDATA%\taggui-rs\logs\taggui.<date>.log`
+- Linux: `~/.config/taggui-rs/logs/`, macOS: `~/Library/Application Support/taggui-rs/logs/`
+
+Settings has an "Open folder" button next to the log path. The in-app
+Console is mirrored into the file, and panics (with a backtrace), model
+loads, downloads, remote-request failures and vLLM launches are logged.
+
+Verbosity is controlled with `TAGGUI_LOG` (or `RUST_LOG`), e.g.
+`TAGGUI_LOG=debug` or `TAGGUI_LOG=info,tg_caption=trace`. The default is
+`info`, with the GUI and network crates at `warn`.
+

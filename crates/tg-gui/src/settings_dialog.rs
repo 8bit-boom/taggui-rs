@@ -80,6 +80,14 @@ pub fn settings_window(ctx: &egui::Context, app: &mut TagGuiApp) {
                         }
                     });
                     ui.end_row();
+                    ui.label("Log files");
+                    ui.horizontal(|ui| {
+                        ui.small(crate::logging::log_dir().display().to_string());
+                        if ui.button("Open folder").clicked() {
+                            crate::logging::open_log_dir();
+                        }
+                    });
+                    ui.end_row();
                     ui.label("Danbooru tag autocomplete CSV");
                     ui.horizontal(|ui| {
                         csv_changed |= ui

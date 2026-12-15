@@ -267,9 +267,11 @@ pub fn caption_image(
             request = request.bearer_auth(key.trim());
         }
     }
-    let response = request
-        .send()
-        .map_err(|source| CaptionError::Request { url, source })?;
+    tracing::debug!(%url, %model, image = %image_path.display(), "sending caption request");
+    let response = request.send().map_err(|source| {
+        tracing::warn!(%url, error = %source, "caption request failed");
+        CaptionError::Request { url, source }
+    })?;
     let body: ChatResponse = response
         .json()
         .map_err(|source| CaptionError::UnexpectedResponse(source.to_string()))?;

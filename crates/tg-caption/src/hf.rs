@@ -100,15 +100,19 @@ pub fn download_file(
     if destination.is_file() {
         return Ok(destination);
     }
+    tracing::info!(repo, file, "downloading model file");
     let url = format!("https://huggingface.co/{repo}/resolve/main/{file}");
     let mut response = client(token)
         .get(&url)
         .send()
         .and_then(|response| response.error_for_status())
-        .map_err(|source| HfError::Download {
-            repo: repo.to_owned(),
-            file: file.to_owned(),
-            source: DownloadSource::Request(source),
+        .map_err(|source| {
+            tracing::warn!(repo, file, error = %source, "download request failed");
+            HfError::Download {
+                repo: repo.to_owned(),
+                file: file.to_owned(),
+                source: DownloadSource::Request(source),
+            }
         })?;
     let total = response.content_length().unwrap_or(0);
     let partial = PathBuf::from(format!("{}.part", destination.display()));
@@ -149,6 +153,7 @@ pub fn download_file(
         file: file.to_owned(),
         source,
     })?;
+    tracing::info!(repo, file, bytes = downloaded, "download finished");
     Ok(destination)
 }
 

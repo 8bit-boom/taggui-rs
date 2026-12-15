@@ -50,6 +50,11 @@ pub fn spawn_caption_run(
     sender: Sender<CaptionResult>,
 ) -> Result<RunStart, String> {
     let settings = options.settings;
+    tracing::info!(
+        backend = %settings.backend,
+        images = options.targets.len(),
+        "caption run starting"
+    );
     let prompt = options.prompt.unwrap_or(&settings.prompt).to_string();
     let params = GenerationParams {
         max_tokens: settings.max_tokens,

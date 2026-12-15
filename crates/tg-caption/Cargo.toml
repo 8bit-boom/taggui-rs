@@ -20,6 +20,7 @@ dirs = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror.workspace = true
+tracing.workspace = true
 image.workspace = true
 base64 = "0.22"
 # Blocking client: the GUI runs requests on worker threads (mirroring the

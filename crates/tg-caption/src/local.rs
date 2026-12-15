@@ -402,7 +402,14 @@ pub fn run_local_captioning(
     mut send: impl FnMut(LocalProgress),
 ) {
     init_backend();
+    tracing::info!(
+        model = %config.model_path.display(),
+        gpu_layers = config.n_gpu_layers,
+        images = jobs.len(),
+        "local captioning: loading model"
+    );
     let mut fail = |message: String| {
+        tracing::error!(%message, "local captioning failed");
         send(LocalProgress {
             index: 0,
             caption: None,

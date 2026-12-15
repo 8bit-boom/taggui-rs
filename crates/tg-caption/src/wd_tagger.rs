@@ -176,6 +176,7 @@ impl WdTagger {
     /// Load the ONNX model and its `selected_tags.csv` (sidecar in the
     /// same directory, like the Python `WdTaggerModel`).
     pub fn load(model_path: &Path) -> Result<Self, WdTaggerError> {
+        tracing::info!(model = %model_path.display(), "loading WD tagger");
         let environment = ort::init()
             .build()
             .map_err(|source| WdTaggerError::Model(source.to_string()))?;

@@ -98,3 +98,4 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Skip already-tagged images | Also stored in profiles |
 | Launch `vllm serve` | Remote API panel; command building in `tg-core::vllm`, process supervision in `vllm_server.rs`; vLLM is not bundled (Linux/WSL2/Docker, e.g. launcher `wsl vllm`) |
 | `install.bat` CUDA arch | Builds llama.cpp CUDA kernels only for the installed GPU |
+| Logging | **done** | `tracing` -> daily rolling file + stderr, `TAGGUI_LOG`/`RUST_LOG` filter, panic hook with backtrace, console mirrored, Settings "Open folder" |

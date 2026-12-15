@@ -350,7 +350,9 @@ impl TagGuiApp {
     }
 
     pub fn log(&mut self, message: impl Into<String>) {
-        self.log.push_back(message.into());
+        let message = message.into();
+        tracing::info!(target: "console", "{message}");
+        self.log.push_back(message);
         while self.log.len() > 500 {
             self.log.pop_front();
         }

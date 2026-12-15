@@ -6,6 +6,7 @@ mod chains;
 mod compare;
 mod convert;
 mod extras;
+mod logging;
 mod panels;
 mod presets;
 mod runner;
@@ -24,16 +25,34 @@ fn main() {}
 
 #[cfg(not(test))]
 fn main() -> Result<(), eframe::Error> {
-    let settings = Settings::load(&default_config_path()).unwrap_or_default();
+    let _log_guard = logging::init();
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        gpu_backend = tg_caption::gpu::gpu_backend(),
+        log_dir = %logging::log_dir().display(),
+        "taggui-rs starting"
+    );
+    let settings = match Settings::load(&default_config_path()) {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::warn!(%error, "settings could not be loaded; using defaults");
+            Settings::default()
+        }
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("TagGUI-rs")
             .with_inner_size([1400.0, 900.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "taggui-rs",
         options,
         Box::new(|_creation_context| Ok(Box::new(app::TagGuiApp::new(settings)))),
-    )
+    );
+    match &result {
+        Ok(()) => tracing::info!("taggui-rs exited normally"),
+        Err(error) => tracing::error!(%error, "the window/event loop failed"),
+    }
+    result
 }
