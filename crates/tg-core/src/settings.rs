@@ -31,14 +31,8 @@ pub struct Settings {
     /// Saved captioning profiles, keyed by name (Python stores these as a
     /// JSON blob in QSettings; here they live in config.toml).
     pub caption_profiles: std::collections::BTreeMap<String, CaptionSettings>,
-    /// Saved model chains: ordered captioning-settings snapshots, one per
-    /// step (Python: `model_chains` JSON in QSettings).
-    /// Per-backend settings snapshots (Python: `model_settings`): switching
-    /// the model/backend saves the outgoing form and restores the incoming
-    /// backend's own last settings.
-    pub backend_settings: std::collections::BTreeMap<String, CaptionSettings>,
-    /// Launcher for a local `vllm serve` process.
-    pub vllm: crate::vllm::VllmSettings,
+    /// Saved model chains: name -> ordered caption-settings steps
+    /// (Python stores JSON in QSettings key `model_chains`).
     pub model_chains: std::collections::BTreeMap<String, Vec<CaptionSettings>>,
     /// Directory where downloaded captioning models are stored.
     pub models_directory_path: String,
@@ -51,6 +45,15 @@ pub struct Settings {
     /// dialog (Python `SettingsBigCheckBox` key
     /// `convert_images_delete_originals`).
     pub convert_images_delete_originals: bool,
+    /// Python `SettingsBigCheckBox` key
+    /// `show_alert_when_captioning_finished`: the checkbox in the
+    /// multi-image caption confirmation. Default true (Python default).
+    #[serde(default = "default_true")]
+    pub show_alert_when_captioning_finished: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,6 +82,14 @@ pub struct CaptionSettings {
     pub test_run_count: usize,
     pub skip_already_captioned: bool,
     pub caption_position: String,
+    /// Sampling knobs lifted from app-level settings so profiles, chains,
+    /// and presets travel with the form (Python stores them inside
+    /// `generation_parameters` in the same snapshot).
+    pub top_k: u32,
+    pub top_p: f64,
+    pub repetition_penalty: f64,
+    pub min_new_tokens: u32,
+    pub disable_thinking: bool,
     pub local_model_path: String,
     pub local_mmproj_path: String,
     pub local_gpu_layers: i32,
@@ -103,6 +114,11 @@ impl Default for CaptionSettings {
             test_run_count: 0,
             skip_already_captioned: false,
             caption_position: String::from("Insert after last tag"),
+            top_k: 50,
+            top_p: 1.0,
+            repetition_penalty: 1.0,
+            min_new_tokens: 1,
+            disable_thinking: false,
             local_model_path: String::new(),
             local_mmproj_path: String::new(),
             local_gpu_layers: 0,
@@ -130,14 +146,13 @@ impl Default for Settings {
             saved_filters: std::collections::BTreeMap::new(),
             tag_presets: Vec::new(),
             caption_profiles: std::collections::BTreeMap::new(),
-            backend_settings: std::collections::BTreeMap::new(),
-            vllm: Default::default(),
             model_chains: std::collections::BTreeMap::new(),
             models_directory_path: String::new(),
             top_k: 50,
             top_p: 1.0,
             repetition_penalty: 1.0,
             convert_images_delete_originals: false,
+            show_alert_when_captioning_finished: true,
         }
     }
 }
@@ -213,6 +228,22 @@ mod tests {
         let loaded = Settings::load(&path).unwrap();
         assert_eq!(loaded.font_size, 20);
         assert_eq!(loaded.tag_separator, ",");
+        assert!(loaded.show_alert_when_captioning_finished);
+    }
+
+    #[test]
+    fn model_chains_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut settings = Settings::default();
+        settings.model_chains.insert(
+            "wd then qwen".to_string(),
+            vec![CaptionSettings::default(), CaptionSettings::default()],
+        );
+        settings.save(&path).unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded, settings);
+        assert_eq!(loaded.model_chains["wd then qwen"].len(), 2);
     }
 
     #[test]

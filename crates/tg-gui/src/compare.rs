@@ -6,25 +6,14 @@
 //! into the table — the image list model is never modified and no undo
 //! stack entry is created.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 
-use crate::app::{CaptionBackend, TagGuiApp};
-
-/// One comparison outcome for an image: either a caption or an error.
-enum CompareOutcome {
-    Caption(String),
-    Error(String),
-}
-
-struct CompareEvent {
-    index: usize,
-    outcome: CompareOutcome,
-}
+use crate::app::{CaptionResult, TagGuiApp};
 
 #[derive(Default)]
 pub struct CompareState {
@@ -36,7 +25,7 @@ pub struct CompareState {
     pub running: bool,
     pub canceling: bool,
     cancel: Arc<AtomicBool>,
-    receiver: Option<Receiver<CompareEvent>>,
+    receiver: Option<Receiver<CaptionResult>>,
     /// Worker threads for the current prompt run; the run is finished
     /// once all of them have returned (join succeeds without blocking).
     workers: Vec<thread::JoinHandle<()>>,
@@ -75,10 +64,9 @@ pub fn sample_indices(app: &TagGuiApp, count: i32) -> Vec<(usize, PathBuf)> {
         .collect()
 }
 
-/// Start one backend run for the current prompt; events arrive on the
-/// shared channel. Mirrors `start_next_run` (which reuses the loaded
-/// model via the auto-captioner's thread parent); here each run loads
-/// its own session, which is functionally equivalent.
+/// Start one backend run for the current prompt through the shared
+/// snapshot runner; results arrive on the dialog's own channel and are
+/// collected into the table only (never applied).
 fn start_next_run(app: &mut TagGuiApp) {
     // Snapshot everything needed before touching app.compare, to keep the
     // borrow checker happy (app is borrowed mutably for the state below).
@@ -93,129 +81,30 @@ fn start_next_run(app: &mut TagGuiApp) {
         &prompt,
     );
     let cancel = app.compare.cancel.clone();
-    let backend = app.backend;
-    let api_base_url = app.api_base_url.clone();
-    let api_key = app.api_key.clone();
-    let api_model_name = app.api_model_name.clone();
-    let params = app.generation_params();
-    let batch_size = app.batch_size.clamp(1, 64);
-    let model_path = app.local_model_path.trim().to_owned();
-    let mmproj = app.local_mmproj_path.trim().to_owned();
-    let n_gpu_layers = app.local_gpu_layers;
-    let wd_model_path = app.wd_model_path.trim().to_owned();
-    let wd_settings = tg_caption::wd_tagger::WdTaggerSettings {
-        min_probability: app.wd_min_probability,
-        max_tags: app.wd_max_tags,
-        tags_to_exclude: app
-            .wd_tags_to_exclude
-            .split(',')
-            .map(|tag| tag.trim().replace('_', " "))
-            .filter(|tag| !tag.is_empty())
-            .collect(),
-    };
+    let mut settings = crate::presets::capture_caption_settings(app);
+    settings.prompt = prompt;
     let separator = app.settings.effective_tag_separator();
 
     let (sender, receiver) = mpsc::channel();
     let state = &mut app.compare;
     state.workers.clear();
     state.receiver = Some(receiver);
-    let send_event = |sender: &mpsc::Sender<CompareEvent>, index, outcome| {
-        let _ = sender.send(CompareEvent { index, outcome });
-    };
-    match backend {
-        CaptionBackend::RemoteApi => {
-            let config = tg_caption::client::EndpointConfig {
-                base_url: api_base_url,
-                api_key: Some(api_key),
-                model_name: Some(api_model_name),
-            };
-            let queue = Arc::new(Mutex::new(VecDeque::from(targets)));
-            for _ in 0..batch_size {
-                let queue = queue.clone();
-                let cancel = cancel.clone();
-                let sender = sender.clone();
-                let config = config.clone();
-                let params = params.clone();
-                let prompts = prompts.clone();
-                let handle = thread::spawn(move || loop {
-                    if cancel.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let Some((index, path)) = queue.lock().unwrap().pop_front() else {
-                        return;
-                    };
-                    let prompt = prompts.get(&index).cloned().unwrap_or_default();
-                    let outcome =
-                        match tg_caption::client::caption_image(&config, &path, &prompt, &params) {
-                            Ok(caption) => CompareOutcome::Caption(caption),
-                            Err(error) => CompareOutcome::Error(error.to_string()),
-                        };
-                    let _ = sender.send(CompareEvent { index, outcome });
-                });
-                state.workers.push(handle);
-            }
-        }
-        CaptionBackend::LocalGguf => {
-            let config = tg_caption::local::LocalModelConfig {
-                model_path: PathBuf::from(&model_path),
-                mmproj_path: if mmproj.is_empty() {
-                    None
-                } else {
-                    Some(PathBuf::from(mmproj))
-                },
-                n_gpu_layers,
-                n_ctx: 4096,
-                n_threads: 0,
-            };
-            let handle = thread::spawn(move || {
-                tg_caption::local::run_local_captioning(
-                    targets,
-                    &config,
-                    &|index| prompts.get(&index).cloned().unwrap_or_default(),
-                    &params,
-                    &cancel,
-                    |progress| {
-                        let outcome = match (progress.caption, progress.error) {
-                            (Some(caption), _) => CompareOutcome::Caption(caption),
-                            (None, Some(error)) => CompareOutcome::Error(error),
-                            (None, None) => return,
-                        };
-                        send_event(&sender, progress.index, outcome);
-                    },
-                );
-            });
-            state.workers.push(handle);
-        }
-        CaptionBackend::WdTagger => {
-            let handle = thread::spawn(move || {
-                let mut tagger =
-                    match tg_caption::wd_tagger::WdTagger::load(Path::new(&wd_model_path)) {
-                        Ok(tagger) => tagger,
-                        Err(error) => {
-                            let _ = sender.send(CompareEvent {
-                                index: usize::MAX,
-                                outcome: CompareOutcome::Error(error.to_string()),
-                            });
-                            return;
-                        }
-                    };
-                for (index, path) in targets {
-                    if cancel.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let outcome = match tagger.generate_tags(&path, &wd_settings) {
-                        Ok(tags) => CompareOutcome::Caption(
-                            tags.iter()
-                                .map(|(tag, _)| tag.as_str())
-                                .collect::<Vec<&str>>()
-                                .join(&separator),
-                        ),
-                        Err(error) => CompareOutcome::Error(error.to_string()),
-                    };
-                    let _ = sender.send(CompareEvent { index, outcome });
-                }
-            });
-            state.workers.push(handle);
+    match crate::runner::spawn_caption_run(
+        crate::runner::RunOptions {
+            settings: &settings,
+            prompt: None,
+            tag_separator: &separator,
+            targets,
+        },
+        cancel,
+        sender,
+    ) {
+        Ok(started) => state.workers = started.workers,
+        Err(message) => {
+            state.console.push(message);
+            state.running = false;
+            state.canceling = false;
+            state.show_results = true;
         }
     }
 }
@@ -249,8 +138,8 @@ fn poll(app: &mut TagGuiApp) {
         events.push(event);
     }
     for event in events {
-        match event.outcome {
-            CompareOutcome::Caption(caption) => {
+        match (event.caption, event.error) {
+            (Some(caption), _) => {
                 let slot = state
                     .captions
                     .entry(event.index)
@@ -258,13 +147,14 @@ fn poll(app: &mut TagGuiApp) {
                 let column = if state.pending_a { 0 } else { 1 };
                 slot[column] = caption;
             }
-            CompareOutcome::Error(error) => {
+            (None, Some(error)) => {
                 // update_console_text_edit: skip blank lines.
                 let trimmed = error.trim().to_owned();
                 if !trimmed.is_empty() {
                     state.console.push(trimmed);
                 }
             }
+            (None, None) => {}
         }
     }
     // run_finished: once every worker of the current prompt run has

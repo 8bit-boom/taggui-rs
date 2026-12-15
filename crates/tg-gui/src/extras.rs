@@ -12,33 +12,110 @@ use tg_core::tags::{
     reverse_tags_keeping_first, sort_tags_keeping_first,
 };
 
-/// A parsed Danbooru tags CSV for autocomplete: `(tag, count)`, sorted by
-/// count descending.
+/// A parsed Danbooru tags CSV for autocomplete: `(tag, post_count)`,
+/// sorted by post count descending (stable, like Python's sort).
 pub struct AutocompleteList {
     pub entries: Vec<(String, u64)>,
 }
 
+/// Provenance of a suggestion's count, mirroring how Python shows dataset
+/// tags first and CSV tags after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagCount {
+    /// Times the tag is used across the open dataset.
+    Dataset(usize),
+    /// Danbooru post count from the CSV.
+    Posts(u64),
+}
+
 impl AutocompleteList {
-    /// Danbooru CSVs are `name,count,category,...`.
+    /// Port of Python `load_danbooru_tags_csv`: if the header row contains
+    /// `name`, take `name`/`post_count` by column; otherwise treat the
+    /// file as headerless `name, category, post_count, aliases` and skip
+    /// rows with fewer than 3 columns or a non-numeric post count.
     pub fn load(path: &std::path::Path) -> Option<Self> {
-        let mut reader = match csv::ReaderBuilder::new().has_headers(false).from_path(path) {
+        let mut entries = Vec::new();
+        let mut reader = match csv::ReaderBuilder::new().from_path(path) {
             Ok(reader) => reader,
             Err(_) => return None,
         };
-        let mut entries = Vec::new();
-        for record in reader.records().flatten() {
-            let Some(tag) = record.get(0) else {
-                continue;
-            };
-            let count = record
-                .get(1)
-                .and_then(|count| count.parse().ok())
-                .unwrap_or(0);
-            entries.push((tag.to_string(), count));
+        let headers = reader.headers().ok()?.clone();
+        let name_index = headers.iter().position(|field| field == "name");
+        if let Some(name_index) = name_index {
+            let count_index = headers.iter().position(|field| field == "post_count");
+            for record in reader.records().flatten() {
+                let Some(tag) = record.get(name_index) else {
+                    continue;
+                };
+                let count = count_index
+                    .and_then(|index| record.get(index))
+                    .and_then(|value| value.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                entries.push((tag.to_string(), count));
+            }
+        } else {
+            // Headerless fallback: the header row (if any) fails the
+            // integer parse and is skipped, like Python's ValueError path.
+            for record in csv::ReaderBuilder::new()
+                .has_headers(false)
+                .from_path(path)
+                .ok()?
+                .records()
+                .flatten()
+            {
+                if record.len() < 3 {
+                    continue;
+                }
+                let Ok(count) = record.get(2).unwrap_or("").trim().parse::<u64>() else {
+                    continue;
+                };
+                let Some(tag) = record.get(0) else {
+                    continue;
+                };
+                entries.push((tag.to_string(), count));
+            }
         }
-        entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.1));
+        // Stable, count-descending (Python's `sort(reverse=True)`).
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.1));
         Some(Self { entries })
     }
+}
+
+/// Port of `DanbooruTagCompletionModel.update_combined_tags`: dataset
+/// tags (count-descending) first, then CSV tags not already used in the
+/// dataset.
+pub fn merge_lists(dataset: &[(String, usize)], csv: &[(String, u64)]) -> Vec<(String, TagCount)> {
+    let in_dataset: std::collections::HashSet<&str> =
+        dataset.iter().map(|(tag, _)| tag.as_str()).collect();
+    let mut combined: Vec<(String, TagCount)> = dataset
+        .iter()
+        .map(|(tag, count)| (tag.clone(), TagCount::Dataset(*count)))
+        .collect();
+    combined.extend(
+        csv.iter()
+            .filter(|(tag, _)| !in_dataset.contains(tag.as_str()))
+            .map(|(tag, count)| (tag.clone(), TagCount::Posts(*count))),
+    );
+    combined
+}
+
+/// Up to `limit` suggestions for a prefix (case-insensitive), preserving
+/// the combined order so dataset-used tags rank above CSV-only tags.
+pub fn suggest_from(combined: &[(String, TagCount)], prefix: &str, limit: usize) -> Vec<usize> {
+    if prefix.is_empty() {
+        return Vec::new();
+    }
+    let prefix = prefix.to_lowercase();
+    let mut matches = Vec::new();
+    for (index, (tag, _)) in combined.iter().enumerate() {
+        if tag.to_lowercase().starts_with(&prefix) {
+            matches.push(index);
+            if matches.len() >= limit {
+                break;
+            }
+        }
+    }
+    matches
 }
 
 /// Read the EXIF orientation of an image file (1-8), defaulting to 1.
@@ -482,20 +559,23 @@ pub fn saved_filters_ui(
     });
 }
 
-/// Autocomplete suggestions `(tag, count)` for the tag editor's current
-/// last token: dataset tags first, then the Danbooru CSV; `None` when
-/// there is nothing to suggest.
+/// Autocomplete suggestions for the tag editor's current last token:
+/// dataset tag frequencies merged over the Danbooru CSV (Python
+/// `DanbooruTagCompletionModel`). `None` when there is nothing to suggest.
+///
+/// Documented divergence from Python: count ties are broken alphabetically
+/// (deterministic) instead of by first-seen order.
 pub fn autocomplete_suggestions(
     app: &mut crate::app::TagGuiApp,
     extras: &mut ExtrasState,
-) -> Option<Vec<(String, u64)>> {
+) -> Option<Vec<(String, TagCount)>> {
     if !app.settings.autocomplete_tags {
         return None;
     }
     extras.ensure_autocomplete(&app.settings);
-    let separator = &app.settings.effective_tag_separator();
-    let prefix = app
-        .tag_edit_text
+    let separator = app.settings.effective_tag_separator();
+    let text = app.tag_edit_text.clone();
+    let prefix = text
         .rsplit(separator.as_str())
         .next()
         .unwrap_or("")
@@ -504,17 +584,26 @@ pub fn autocomplete_suggestions(
     if prefix.chars().count() < 2 {
         return None;
     }
-    let external: &[(String, u64)] = extras
-        .autocomplete
-        .as_ref()
-        .map_or(&[], |list| list.entries.as_slice());
-    let suggestions = tg_core::stats::merged_suggestions(&app.images, external, &prefix, 8);
-    // Don't offer the exact text the user already typed.
-    let suggestions: Vec<_> = suggestions
-        .into_iter()
-        .filter(|(tag, _)| *tag != prefix)
-        .collect();
-    (!suggestions.is_empty()).then_some(suggestions)
+    // Python recomputes the whole-dataset Counter on every edit; doing it
+    // per popup frame (only while a prefix is active) matches that cost.
+    let dataset = stats::compute(&app.images, usize::MAX).top_tags;
+    let combined = match extras.autocomplete.as_ref() {
+        Some(list) => merge_lists(&dataset, &list.entries),
+        None => dataset
+            .into_iter()
+            .map(|(tag, count)| (tag, TagCount::Dataset(count)))
+            .collect(),
+    };
+    let has_csv = extras.autocomplete.is_some();
+    if combined.is_empty() && !has_csv {
+        return None;
+    }
+    Some(
+        suggest_from(&combined, &prefix, 8)
+            .into_iter()
+            .map(|index| combined[index].clone())
+            .collect(),
+    )
 }
 
 fn apply_suggestion(app: &mut crate::app::TagGuiApp, extras: &ExtrasState, suggestion: &str) {
@@ -541,13 +630,105 @@ pub fn autocomplete_popup(
     };
     let mut clicked = false;
     ui.horizontal_wrapped(|ui| {
-        for (suggestion, count) in &suggestions {
-            let button = egui::Button::new(format!("{suggestion} ({count})")).small();
-            if ui.add(button).clicked() {
-                apply_suggestion(app, extras, suggestion);
+        for (tag, count) in &suggestions {
+            // Parity: the completer shows bare tags; counts ride along as
+            // hover text (Python shows counts only in the All-Tags dock).
+            let hover = match count {
+                TagCount::Dataset(n) => format!("used on {n} images in this dataset"),
+                TagCount::Posts(n) => format!("{n} posts on Danbooru"),
+            };
+            let button = egui::Button::new(tag.clone())
+                .small()
+                .sense(egui::Sense::click());
+            let response = ui.add(button).on_hover_text(hover);
+            if response.clicked() {
+                apply_suggestion(app, extras, tag);
                 clicked = true;
             }
         }
     });
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_temp_csv(content: &str) -> tempfile::NamedTempFile {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), content).unwrap();
+        file
+    }
+
+    #[test]
+    fn loads_danbooru_header_format() {
+        let file = write_temp_csv(
+            "tag,category,post_count,aliases\nz99s,4,40,\n1girl,0,30,\nblue_eyes,0,30,\n",
+        );
+        let list = AutocompleteList::load(file.path()).unwrap();
+        assert_eq!(
+            list.entries,
+            vec![
+                ("z99s".to_string(), 40),
+                ("1girl".to_string(), 30),
+                ("blue_eyes".to_string(), 30),
+            ]
+        );
+    }
+
+    #[test]
+    fn loads_name_header_with_reordered_columns() {
+        let file = write_temp_csv(
+            "post_count,aliases,name\n500,,cat ears\nnotanumber,,unparseable\n,4,\n",
+        );
+        let list = AutocompleteList::load(file.path()).unwrap();
+        // Unparseable counts fall back to 0 (kept), like Python's int()
+        // ValueError branch inside the DictReader path.
+        assert_eq!(list.entries[0], ("cat ears".to_string(), 500));
+        assert!(list
+            .entries
+            .iter()
+            .any(|(tag, count)| tag == "unparseable" && *count == 0));
+    }
+
+    #[test]
+    fn headerless_fallback_skips_bad_rows() {
+        // No `name` header -> positional columns
+        // `name, category, post_count, aliases`.
+        let file = write_temp_csv(
+            "tag,category,count,aliases\nsolo,1,9000,\nbroken,x,notanumber,\ntooshort,2\n",
+        );
+        let list = AutocompleteList::load(file.path()).unwrap();
+        // Header row: count not an int -> skipped; broken/tooshort skipped.
+        assert_eq!(list.entries, vec![("solo".to_string(), 9000)]);
+    }
+
+    #[test]
+    fn merge_puts_dataset_first_and_dedupes() {
+        let dataset = vec![("1girl".to_string(), 12), ("solo".to_string(), 5)];
+        let csv = vec![
+            ("1girl".to_string(), 5_000_000),
+            ("long_hair".to_string(), 900),
+            ("solo".to_string(), 1000),
+        ];
+        let merged = merge_lists(&dataset, &csv);
+        let tags: Vec<&str> = merged.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(tags, vec!["1girl", "solo", "long_hair"]);
+        assert_eq!(merged[0].1, TagCount::Dataset(12));
+        assert_eq!(merged[2].1, TagCount::Posts(900));
+    }
+
+    #[test]
+    fn suggestions_respect_order_and_limit() {
+        let merged = vec![
+            ("1girl".to_string(), TagCount::Dataset(12)),
+            ("1boy".to_string(), TagCount::Posts(50)),
+            ("1other".to_string(), TagCount::Posts(40)),
+            ("other".to_string(), TagCount::Dataset(1)),
+        ];
+        let picks = suggest_from(&merged, "1", 2);
+        assert_eq!(picks, vec![0, 1]);
+        assert!(suggest_from(&merged, "", 8).is_empty());
+        assert_eq!(suggest_from(&merged, "O", 8), vec![3]);
+    }
 }

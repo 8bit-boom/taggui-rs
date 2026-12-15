@@ -1,343 +1,523 @@
-//! Model Chains dialog, port of `dialogs/model_chain_dialog.py`: run a
-//! sequence of captioning passes (each a full Auto-Captioner settings
-//! snapshot) over the same images, one step after another. Every step's
-//! captions are applied (so a later step's prompt can use `{tags}`).
+//! Model Chains dialog. Port of `dialogs/model_chain_dialog.py` +
+//! `auto_captioning/model_chains.py`.
 //!
-//! The runner drives the normal captioning machinery: it loads a step's
-//! settings into the form, starts a run restricted to the chain's images,
-//! and advances when the run finishes. The user's own form settings are
-//! restored when the chain ends.
+//! A chain is a named, ordered list of full caption-settings snapshots.
+//! Running one executes each step over the same images sequentially (the
+//! same way running each step manually would), so a later step's prompt
+//! can reference an earlier step's output. Chains persist as a TOML map
+//! (`settings.model_chains`) instead of Python's JSON-in-QSettings.
+//!
+//! Documented divergence: Python runs over the image-list multi-selection;
+//! this GUI has a single selection, so the chain runs over the visible
+//! (filter-passing) images captured when the run starts.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use tg_core::settings::CaptionSettings;
+use tg_core::tags::CaptionPosition;
 
-use crate::app::TagGuiApp;
-use crate::presets::{apply_caption_settings, capture_caption_settings, persist};
+use crate::app::{CaptionResult, TagGuiApp};
+use crate::presets::pluralize;
 
 #[derive(Default)]
 pub struct ChainState {
     pub open: bool,
+    /// Combo selection ("" = no chain loaded).
+    pub chain_name: String,
+    /// Working steps (unsaved until "Save As...").
     pub steps: Vec<CaptionSettings>,
-    pub active_name: String,
     pub selected_step: Option<usize>,
+    // Save-As inline prompt (Python QInputDialog).
+    pub name_prompt_open: bool,
     pub name_input: String,
     pub overwrite_ok: bool,
     pub delete_confirm: bool,
-    pub console: Vec<String>,
-    // Run state.
+    // Run state (compare.rs shape).
     pub running: bool,
+    pub canceling: bool,
     pub step_index: usize,
-    /// True once the current step's captioning run has actually started.
-    pub step_started: bool,
-    pub targets: Vec<usize>,
-    pub saved_form: Option<CaptionSettings>,
+    targets: Vec<(usize, PathBuf)>,
+    cancel: Arc<AtomicBool>,
+    receiver: Option<Receiver<CaptionResult>>,
+    workers: Vec<JoinHandle<()>>,
+    step_failed: usize,
+    step_total: usize,
+    pub confirm_continue: bool,
+    pub console: Vec<String>,
 }
 
-/// `describe_step`.
+impl ChainState {
+    fn finish_run(&mut self) {
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+        self.receiver = None;
+        self.running = false;
+        self.canceling = false;
+    }
+}
+
+/// One list entry: `{n}. {model} ({position}) - "{prompt...}"` with the
+/// prompt flattened and truncated at 60 chars (Python `describe_step`).
+/// The Rust snapshot has no `model_id` combo; the backend/model fields
+/// identify the step instead.
 pub fn describe_step(step: &CaptionSettings, number: usize) -> String {
-    let prompt = step.prompt.trim().replace('\n', " ");
-    let prompt: String = if prompt.chars().count() > 60 {
-        format!("{}...", prompt.chars().take(60).collect::<String>())
-    } else {
-        prompt
-    };
     let model = match step.backend.as_str() {
-        "local" => file_name(&step.local_model_path),
-        "wd_tagger" => format!("WD Tagger {}", file_name(&step.wd_model_path)),
-        _ => format!(
-            "Remote {}",
-            if step.api_model_name.is_empty() {
-                "(auto model)"
+        "local" => Path::new(step.local_model_path.trim())
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or_else(|| "local model".to_string()),
+        "wd_tagger" => "WD tagger".to_string(),
+        _ => {
+            if step.api_model_name.trim().is_empty() {
+                "remote API".to_string()
             } else {
-                &step.api_model_name
+                step.api_model_name.clone()
             }
-        ),
+        }
     };
+    let mut prompt: String = step
+        .prompt
+        .trim()
+        .chars()
+        .map(|c| if c == '\n' { ' ' } else { c })
+        .collect();
+    if prompt.chars().count() > 60 {
+        prompt = format!("{}...", prompt.chars().take(60).collect::<String>());
+    }
     let mut description = format!("{number}. {model} ({})", step.caption_position);
-    if !prompt.is_empty() && step.backend != "wd_tagger" {
+    if !prompt.is_empty() {
         description.push_str(&format!(" - \"{prompt}\""));
     }
     description
 }
 
-fn file_name(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "(no model)".into())
+/// Python `step_finished` branch matrix (pure for testing).
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChainTransition {
+    Finish,
+    AskContinue,
+    NextStep,
 }
 
+pub fn next_action(
+    canceled: bool,
+    every_image_failed: bool,
+    step_index: usize,
+    step_count: usize,
+) -> ChainTransition {
+    if canceled {
+        return ChainTransition::Finish;
+    }
+    if every_image_failed {
+        return ChainTransition::AskContinue;
+    }
+    if step_index + 1 < step_count {
+        return ChainTransition::NextStep;
+    }
+    ChainTransition::Finish
+}
+
+/// Open the dialog with the saved chain names.
 pub fn open(app: &mut TagGuiApp) {
-    app.chains.open = true;
+    let state = &mut app.chain;
+    state.open = true;
+    state.running = false;
+    state.canceling = false;
+    state.steps.clear();
+    state.chain_name.clear();
+    state.selected_step = None;
+    state.console.clear();
+    state.name_prompt_open = false;
+    state.delete_confirm = false;
+    state.confirm_continue = false;
 }
 
-/// Move step `row` by `direction`; returns the new row when moved.
-pub fn move_step(steps: &mut [CaptionSettings], row: usize, direction: isize) -> Option<usize> {
-    let new_row = row as isize + direction;
-    if new_row < 0 || new_row as usize >= steps.len() {
-        return None;
-    }
-    steps.swap(row, new_row as usize);
-    Some(new_row as usize)
-}
-
-fn start_chain(app: &mut TagGuiApp) {
-    if app.caption_running {
-        app.log("Wait for the current captioning run to finish first.");
-        return;
-    }
-    if app.chains.steps.is_empty() {
-        app.log("Model Chains: add at least one step first.");
-        return;
-    }
-    let targets = app.selection_targets();
-    if targets.is_empty() {
-        app.log("Model Chains: select at least one image first.");
-        return;
-    }
-    app.chains.saved_form = Some(capture_caption_settings(app));
-    app.chains.targets = targets;
-    app.chains.console.clear();
-    app.chains.step_index = 0;
-    app.chains.running = true;
+/// Snapshot the visible images and begin at step 0 (called after the
+/// multi-image confirmation, or directly for a single image).
+pub fn begin_run(app: &mut TagGuiApp) {
+    let state = &mut app.chain;
+    let targets: Vec<(usize, PathBuf)> = app
+        .visible_indices
+        .iter()
+        .map(|&index| (index, app.images[index].path.clone()))
+        .collect();
+    state.targets = targets;
+    state.step_index = 0;
+    state.console.clear();
+    state.cancel = Arc::new(AtomicBool::new(false));
+    state.running = true;
     start_step(app);
 }
 
 fn start_step(app: &mut TagGuiApp) {
-    let index = app.chains.step_index;
-    let mut step = app.chains.steps[index].clone();
-    // A step's test-run pause has nowhere to surface during a chain.
+    let mut step = app.chain.steps[app.chain.step_index].clone();
+    // Python forces test_run off: a step's test-run pause has nowhere to
+    // surface here and would freeze the chain.
     step.test_run_count = 0;
-    apply_caption_settings(app, &step);
-    app.caption_targets_override = Some(app.chains.targets.clone());
-    let line = format!("[Step {}] started", index + 1);
-    app.chains.console.push(line);
-    app.chains.step_started = false;
-    app.start_captioning();
-    if app.caption_running {
-        app.chains.step_started = true;
-    } else {
-        app.chains
-            .console
-            .push(format!("[Step {}] could not start (see log)", index + 1));
-        finish(app);
-    }
-}
-
-fn finish(app: &mut TagGuiApp) {
-    app.chains.running = false;
-    app.chains.step_started = false;
-    app.caption_targets_override = None;
-    if let Some(saved) = app.chains.saved_form.take() {
-        apply_caption_settings(app, &saved);
-    }
-}
-
-/// Advance the chain when a step's run has finished. Called every frame.
-pub fn poll(app: &mut TagGuiApp) {
-    if !app.chains.running || !app.chains.step_started || app.caption_running {
-        return;
-    }
-    let step = app.chains.step_index + 1;
-    if app
-        .caption_cancel
-        .load(std::sync::atomic::Ordering::Relaxed)
-    {
-        app.chains.console.push(format!("[Step {step}] canceled"));
-        finish(app);
-        return;
-    }
-    let failed = app.caption_failures.len();
-    if failed > 0 && failed >= app.caption_done_count {
-        app.chains.console.push(format!(
-            "[Step {step}] failed for every image - chain stopped"
+    let applies = CaptionPosition::from_str_opt(&step.caption_position)
+        .map(|position| position != CaptionPosition::DoNotAdd)
+        .unwrap_or(true);
+    let image_count = app.chain.targets.len();
+    if applies {
+        app.push_undo();
+        app.log(format!(
+            "Run Model Chain Step {} ({})",
+            app.chain.step_index + 1,
+            pluralize("Image", image_count)
         ));
-        finish(app);
+    }
+    let settings = step;
+    let targets = app.chain.targets.clone();
+    let cancel = app.chain.cancel.clone();
+    let separator = app.settings.effective_tag_separator();
+    let (sender, receiver) = mpsc::channel();
+    let state = &mut app.chain;
+    state.receiver = Some(receiver);
+    state.workers.clear();
+    state.step_failed = 0;
+    state.step_total = targets.len();
+    match crate::runner::spawn_caption_run(
+        crate::runner::RunOptions {
+            settings: &settings,
+            prompt: None,
+            tag_separator: &separator,
+            targets,
+        },
+        cancel,
+        sender,
+    ) {
+        Ok(started) => state.workers = started.workers,
+        Err(message) => {
+            let number = state.step_index + 1;
+            state.console.push(format!("[Step {number}] {message}"));
+            state.finish_run();
+        }
+    }
+}
+
+fn poll(app: &mut TagGuiApp) {
+    if !app.chain.running {
         return;
     }
-    app.chains.console.push(format!(
-        "[Step {step}] done ({} images, {failed} failed)",
-        app.caption_done_count
-    ));
-    app.chains.step_index += 1;
-    if app.chains.step_index < app.chains.steps.len() {
-        start_step(app);
-    } else {
-        app.chains.console.push("Chain finished.".to_string());
-        finish(app);
+    let receiver = app.chain.receiver.take();
+    if let Some(receiver) = receiver {
+        let mut results = Vec::new();
+        while let Ok(result) = receiver.try_recv() {
+            results.push(result);
+        }
+        app.chain.receiver = Some(receiver);
+        for result in results {
+            let number = app.chain.step_index + 1;
+            match (result.caption, result.error) {
+                (Some(caption), _) => {
+                    let name = app
+                        .images
+                        .get(result.index)
+                        .and_then(|image| image.path.file_name())
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    app.chain
+                        .console
+                        .push(format!("[Step {number}] {name}: {caption}"));
+                    app.apply_caption(result.index, &caption);
+                }
+                (None, Some(error)) => {
+                    app.chain.step_failed += 1;
+                    app.chain.console.push(format!("[Step {number}] {error}"));
+                }
+                (None, None) => {}
+            }
+        }
+    }
+    if app.chain.confirm_continue {
+        return;
+    }
+    let done = !app.chain.workers.is_empty()
+        && app.chain.workers.iter().all(|handle| handle.is_finished());
+    if !done {
+        return;
+    }
+    let canceled = app.chain.cancel.load(Ordering::Relaxed);
+    // Python `is_error`: every target failed (a model-load error counts as
+    // failing the whole step).
+    let every_image_failed =
+        app.chain.step_failed > 0 && app.chain.step_failed >= app.chain.step_total;
+    let step_index = app.chain.step_index;
+    let step_count = app.chain.steps.len();
+    match next_action(canceled, every_image_failed, step_index, step_count) {
+        ChainTransition::Finish => {
+            app.chain.finish_run();
+            app.log("Model chain finished.");
+        }
+        ChainTransition::AskContinue => app.chain.confirm_continue = true,
+        ChainTransition::NextStep => {
+            app.chain.step_index += 1;
+            start_step(app);
+        }
     }
 }
 
 pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
-    poll(app);
-    if !app.chains.open {
+    if !app.chain.open {
         return;
     }
-    let mut state = std::mem::take(&mut app.chains);
-    let mut open = true;
+    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    poll(app);
+    let mut is_open = app.chain.open;
+    let mut close_clicked = false;
     egui::Window::new("Model Chains")
-        .open(&mut open)
+        .id(egui::Id::new("model_chains"))
         .default_width(520.0)
+        .open(&mut is_open)
         .show(ctx, |ui| {
-            chain_picker(ui, app, &mut state);
-            ui.separator();
-            for (i, step) in state.steps.iter().enumerate() {
-                let selected = state.selected_step == Some(i);
-                if ui
-                    .selectable_label(selected, describe_step(step, i + 1))
-                    .clicked()
-                {
-                    state.selected_step = Some(i);
-                }
-            }
-            if state.steps.is_empty() {
-                ui.label("No steps yet.");
-            }
+            let running = app.chain.running;
+            let names: Vec<String> = app.settings.model_chains.keys().cloned().collect();
             ui.horizontal(|ui| {
-                if ui
-                    .button("Add Current Settings as Step")
-                    .on_hover_text(
-                        "Append a snapshot of every current Auto-Captioner \
-                         setting as the next step in this chain.",
-                    )
-                    .clicked()
-                {
-                    state.steps.push(capture_caption_settings(app));
-                    state.selected_step = Some(state.steps.len() - 1);
-                }
-                let row = state.selected_step.filter(|&r| r < state.steps.len());
-                if ui
-                    .add_enabled(row.is_some(), egui::Button::new("Remove Step"))
-                    .clicked()
-                {
-                    state.steps.remove(row.unwrap());
-                    state.selected_step = None;
-                }
-                if ui
-                    .add_enabled(row.is_some(), egui::Button::new("Move Up"))
-                    .clicked()
-                {
-                    state.selected_step = move_step(&mut state.steps, row.unwrap(), -1).or(row);
-                }
-                if ui
-                    .add_enabled(row.is_some(), egui::Button::new("Move Down"))
-                    .clicked()
-                {
-                    state.selected_step = move_step(&mut state.steps, row.unwrap(), 1).or(row);
-                }
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                if state.running {
-                    if ui.button("Cancel Chain").clicked() {
-                        app.stop_captioning();
+                egui::ComboBox::from_id_salt("chain_combo")
+                    .selected_text(if app.chain.chain_name.is_empty() {
+                        "(no chain)".to_string()
+                    } else {
+                        app.chain.chain_name.clone()
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut app.chain.chain_name, String::new(), "(no chain)");
+                        for name in &names {
+                            ui.selectable_value(&mut app.chain.chain_name, name.clone(), name);
+                        }
+                    });
+                let loading = app.chain.chain_name.clone();
+                if names.contains(&loading) {
+                    if let Some(steps) = app.settings.model_chains.get(&loading) {
+                        let steps = steps.clone();
+                        if steps.len() != app.chain.steps.len()
+                            || !app.chain.steps.iter().zip(&steps).all(|(a, b)| a == b)
+                        {
+                            app.chain.steps = steps;
+                            app.chain.selected_step = None;
+                        }
                     }
-                    ui.spinner();
-                    ui.label(format!(
-                        "Step {} of {}",
-                        state.step_index + 1,
-                        state.steps.len()
-                    ));
-                } else if ui.button("Run Chain").clicked() {
-                    // Hand the state back to the app, which owns the run.
-                    app.chains = std::mem::take(&mut state);
-                    start_chain(app);
-                    state = std::mem::take(&mut app.chains);
                 }
-                ui.label(format!(
-                    "{} image(s) selected",
-                    app.selection_targets().len()
-                ));
-            });
-            egui::ScrollArea::vertical()
-                .max_height(120.0)
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for line in &state.console {
-                        ui.small(line);
+                ui.add_enabled_ui(!running, |ui| {
+                    if ui.button("Save As...").clicked() {
+                        if app.chain.steps.is_empty() {
+                            app.chain
+                                .console
+                                .push("Add at least one step first.".to_string());
+                        } else {
+                            app.chain.name_input.clear();
+                            app.chain.overwrite_ok = false;
+                            app.chain.name_prompt_open = true;
+                        }
+                    }
+                    if ui.button("Delete").clicked() && !app.chain.chain_name.is_empty() {
+                        app.chain.delete_confirm = true;
                     }
                 });
-        });
-    if !open {
-        state.open = false;
-    }
-    app.chains = state;
-}
-
-fn chain_picker(ui: &mut egui::Ui, app: &mut TagGuiApp, state: &mut ChainState) {
-    let names: Vec<String> = app.settings.model_chains.keys().cloned().collect();
-    ui.horizontal(|ui| {
-        let mut chosen = state.active_name.clone();
-        egui::ComboBox::from_id_salt("chain_picker")
-            .selected_text(if chosen.is_empty() {
-                "(no chain)".to_string()
-            } else {
-                chosen.clone()
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut chosen, String::new(), "(none)");
-                for name in &names {
-                    ui.selectable_value(&mut chosen, name.clone(), name);
-                }
             });
-        if chosen != state.active_name {
-            if let Some(steps) = app.settings.model_chains.get(&chosen) {
-                state.steps = steps.clone();
-                state.selected_step = None;
-            }
-            state.active_name = chosen;
-        }
-        if ui.button("Save As...").clicked() && !state.steps.is_empty() {
-            state.name_input = state.active_name.clone();
-            state.overwrite_ok = false;
-            state.delete_confirm = false;
-            app.chain_save_prompt = true;
-        }
-        if !state.active_name.is_empty() && ui.button("Delete").clicked() {
-            state.delete_confirm = true;
-        }
-    });
-    if app.chain_save_prompt {
-        ui.horizontal(|ui| {
-            ui.label("Chain name");
-            ui.add(egui::TextEdit::singleline(&mut state.name_input).desired_width(140.0));
-            if ui.button("OK").clicked() {
-                let name = state.name_input.trim().to_string();
-                if !name.is_empty() {
-                    if !app.settings.model_chains.contains_key(&name) || state.overwrite_ok {
-                        app.settings
-                            .model_chains
-                            .insert(name.clone(), state.steps.clone());
-                        persist(app);
-                        state.active_name = name;
-                        app.chain_save_prompt = false;
-                        state.overwrite_ok = false;
-                    } else {
-                        state.overwrite_ok = true;
-                        app.log(format!(
-                            "A chain named \"{name}\" exists - press OK again to overwrite."
-                        ));
+
+            egui::Frame::new()
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    ui.visuals().widgets.inactive.fg_stroke.color,
+                ))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("chain_steps")
+                        .max_height(160.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for (index, step) in app.chain.steps.iter().enumerate() {
+                                let selected = app.chain.selected_step == Some(index);
+                                if ui
+                                    .add_enabled(
+                                        !running,
+                                        egui::Button::selectable(
+                                            selected,
+                                            describe_step(step, index + 1),
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    app.chain.selected_step = Some(index);
+                                }
+                            }
+                            if app.chain.steps.is_empty() {
+                                ui.weak("(no steps)");
+                            }
+                        });
+                });
+
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!running, |ui| {
+                    if ui.button("Add Current Settings as Step").clicked() {
+                        let snapshot = crate::presets::capture_caption_settings(app);
+                        app.chain.steps.push(snapshot);
+                        app.chain.selected_step = Some(app.chain.steps.len() - 1);
                     }
-                }
+                    if ui.button("Remove Step").clicked() {
+                        if let Some(index) = app.chain.selected_step.take() {
+                            if index < app.chain.steps.len() {
+                                app.chain.steps.remove(index);
+                            }
+                        }
+                    }
+                    if ui.button("Move Up").clicked() {
+                        if let Some(index) = app.chain.selected_step {
+                            if index > 0 {
+                                app.chain.steps.swap(index - 1, index);
+                                app.chain.selected_step = Some(index - 1);
+                            }
+                        }
+                    }
+                    if ui.button("Move Down").clicked() {
+                        if let Some(index) = app.chain.selected_step {
+                            if index + 1 < app.chain.steps.len() {
+                                app.chain.steps.swap(index, index + 1);
+                                app.chain.selected_step = Some(index + 1);
+                            }
+                        }
+                    }
+                });
+            });
+
+            if !app.chain.console.is_empty() {
+                egui::ScrollArea::vertical()
+                    .id_salt("chain_console")
+                    .max_height(120.0)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for line in &app.chain.console {
+                            ui.label(line);
+                        }
+                    });
             }
-            if ui.button("Cancel").clicked() {
-                app.chain_save_prompt = false;
+
+            if app.chain.confirm_continue {
+                ui.separator();
+                ui.label(format!(
+                    "Step {} failed for every image (see the console \
+                     above). Continue with the next step anyway?",
+                    app.chain.step_index + 1
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button("Yes").clicked() {
+                        app.chain.confirm_continue = false;
+                        app.chain.finish_run();
+                        app.chain.running = true;
+                        app.chain.step_index += 1;
+                        start_step(app);
+                    }
+                    if ui.button("No").clicked() {
+                        app.chain.confirm_continue = false;
+                        app.chain.finish_run();
+                        app.log("Model chain stopped after a failed step.");
+                    }
+                });
             }
+
+            if app.chain.name_prompt_open {
+                ui.separator();
+                ui.label("Chain name");
+                ui.add(egui::TextEdit::singleline(&mut app.chain.name_input).desired_width(200.0));
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() {
+                        let name = app.chain.name_input.trim().to_string();
+                        if !name.is_empty() {
+                            let exists = app.settings.model_chains.contains_key(&name);
+                            if !exists || app.chain.overwrite_ok {
+                                app.settings
+                                    .model_chains
+                                    .insert(name.clone(), app.chain.steps.clone());
+                                let _ =
+                                    app.settings.save(&tg_core::settings::default_config_path());
+                                app.chain.chain_name = name;
+                                app.chain.name_prompt_open = false;
+                                app.chain.overwrite_ok = false;
+                            } else {
+                                app.chain.overwrite_ok = true;
+                                app.chain.console.push(format!(
+                                    "Chain \"{name}\" exists - press OK again to overwrite."
+                                ));
+                            }
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        app.chain.name_prompt_open = false;
+                        app.chain.overwrite_ok = false;
+                    }
+                });
+            }
+
+            if app.chain.delete_confirm {
+                ui.separator();
+                ui.label(format!(
+                    "Delete the model chain \"{}\"?",
+                    app.chain.chain_name
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button("Yes").clicked() {
+                        app.settings.model_chains.remove(&app.chain.chain_name);
+                        let _ = app.settings.save(&tg_core::settings::default_config_path());
+                        app.chain.chain_name.clear();
+                        app.chain.delete_confirm = false;
+                    }
+                    if ui.button("No").clicked() {
+                        app.chain.delete_confirm = false;
+                    }
+                });
+            }
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!app.chain.canceling && !app.caption_running, |ui| {
+                    let label = if running { "Cancel Chain" } else { "Run Chain" };
+                    if ui.button(label).clicked() {
+                        if running {
+                            // Python cancel_current_run: flag the threads,
+                            // finish immediately; late signals ignored.
+                            app.chain.cancel.store(true, Ordering::Relaxed);
+                            app.chain.finish_run();
+                            app.log("Model chain canceled.");
+                        } else if app.chain.steps.is_empty() {
+                            app.chain
+                                .console
+                                .push("Add at least one step first.".to_string());
+                        } else if app.visible_indices.is_empty() {
+                            app.chain
+                                .console
+                                .push("Select at least one image first.".to_string());
+                        } else if app.visible_indices.len() > 1 {
+                            app.caption_confirm_show_alert =
+                                app.settings.show_alert_when_captioning_finished;
+                            app.caption_confirm_runs_chain = true;
+                            app.caption_confirm_open = true;
+                        } else {
+                            begin_run(app);
+                        }
+                    }
+                });
+                ui.add_enabled_ui(!running, |ui| {
+                    if ui.button("Close").clicked() {
+                        close_clicked = true;
+                    }
+                });
+            });
         });
-    }
-    if state.delete_confirm {
-        ui.horizontal(|ui| {
-            ui.label(format!("Delete the model chain \"{}\"?", state.active_name));
-            if ui.button("Yes").clicked() {
-                app.settings.model_chains.remove(&state.active_name);
-                persist(app);
-                state.active_name.clear();
-                state.delete_confirm = false;
-            }
-            if ui.button("No").clicked() {
-                state.delete_confirm = false;
-            }
-        });
+    if !is_open || close_clicked {
+        app.chain.open = false;
+        if app.chain.running {
+            // Python closeEvent cancels the in-flight run.
+            app.chain.cancel.store(true, Ordering::Relaxed);
+            app.chain.finish_run();
+            app.log("Model chain canceled.");
+        }
     }
 }
 
@@ -345,23 +525,41 @@ fn chain_picker(ui: &mut egui::Ui, app: &mut TagGuiApp, state: &mut ChainState) 
 mod tests {
     use super::*;
 
-    fn step(prompt: &str) -> CaptionSettings {
+    fn step(backend: &str, prompt: &str, position: &str) -> CaptionSettings {
         CaptionSettings {
-            prompt: prompt.into(),
-            ..Default::default()
+            backend: backend.to_string(),
+            prompt: prompt.to_string(),
+            caption_position: position.to_string(),
+            ..CaptionSettings::default()
         }
     }
 
     #[test]
-    fn describes_and_moves_steps() {
-        let long = "x".repeat(70);
-        let text = describe_step(&step(&long), 2);
-        assert!(text.starts_with("2. Remote (auto model) (Insert after last tag)"));
-        assert!(text.contains(&format!("\"{}...\"", "x".repeat(60))));
-        let mut steps = vec![step("a"), step("b"), step("c")];
-        assert_eq!(move_step(&mut steps, 0, -1), None);
-        assert_eq!(move_step(&mut steps, 0, 1), Some(1));
-        assert_eq!(steps[0].prompt, "b");
-        assert_eq!(move_step(&mut steps, 2, 1), None);
+    fn describe_step_truncates_and_flattens_prompt() {
+        let long = "a very long prompt that keeps going and going past sixty characters easily\nsecond line";
+        let described = describe_step(&step("remote", long, "Insert after last tag"), 2);
+        assert!(described.starts_with("2. remote API (Insert after last tag) - \""));
+        assert!(described.contains('\n') == false);
+        assert!(described.ends_with("...\""));
+        // 60 chars of prompt + ellipsis.
+        let quoted = described.split("\"").nth(1).unwrap();
+        assert_eq!(quoted.chars().count(), 63);
+        assert_eq!(
+            describe_step(&step("wd_tagger", "", "Do not add to tags"), 1),
+            "1. WD tagger (Do not add to tags)"
+        );
+    }
+
+    #[test]
+    fn transition_matrix_matches_python() {
+        use ChainTransition::*;
+        // canceled wins even when everything failed.
+        assert_eq!(next_action(true, true, 0, 2), Finish);
+        assert_eq!(next_action(true, false, 0, 2), Finish);
+        // every image failed -> ask, even on the last step.
+        assert_eq!(next_action(false, true, 1, 2), AskContinue);
+        // normal advance / finish.
+        assert_eq!(next_action(false, false, 0, 2), NextStep);
+        assert_eq!(next_action(false, false, 1, 2), Finish);
     }
 }

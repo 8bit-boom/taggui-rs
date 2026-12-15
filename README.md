@@ -10,13 +10,16 @@ See [PORT_STATUS.md](PORT_STATUS.md) for exactly what is ported and
 [PORT_GUIDE.md](PORT_GUIDE.md) for how the port is verified against the
 Python app.
 
-## Status: near-complete port (see PORT_STATUS.md)
+## Status: feature parity
 
 - **Data layer (tg-core)**: complete and golden-parity-tested against the
   Python app - sidecar read/write (byte-identical), tag operations, the
   image filter grammar, settings.
 - **GUI (tg-gui)**: open folder, image list with thumbnails, zoom/pan
-  viewer, tag editor with save-on-change, undo/redo, image filters.
+  viewer, tag editor with save-on-change (dataset-ranked autocomplete),
+  undo/redo, image filters, all-tags editor, dataset statistics, export,
+  saved filters, find & replace, batch reorder, tag presets, convert
+  images, caption profiles, compare prompts, model chains, AI comparison.
 - **Auto-captioning (tg-caption)**: remote OpenAI-compatible endpoint
   (vLLM / SGLang) with concurrent requests, ETA, per-image error
   isolation, cancel, and test runs. The prompt-template library is ported
@@ -30,7 +33,10 @@ JoyCaption GGUFs) with GPU offload; WD taggers run via ONNX Runtime.
 The transformers-only features (SageAttention, bitsandbytes,
 safetensors checkpoints) stay in the Python app by design.
 
-Not yet ported: see the remaining gaps in PORT_STATUS.md (mostly transformers-specific options).
+Feature parity with the Python app is complete except for
+transformers-specific internals that the GGUF stack replaces by design.
+See [PORT_STATUS.md](PORT_STATUS.md) for the full tracker and the list of
+documented divergences.
 
 ### Windows build requirements (handled by install.bat)
 

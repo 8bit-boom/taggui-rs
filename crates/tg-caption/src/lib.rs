@@ -7,5 +7,6 @@ pub mod client;
 pub mod gpu;
 pub mod hf;
 pub mod local;
+pub mod presets;
 pub mod prompt_templates;
 pub mod wd_tagger;

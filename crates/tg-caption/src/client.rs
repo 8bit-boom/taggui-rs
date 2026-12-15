@@ -99,10 +99,23 @@ pub struct GenerationParams {
     pub top_k: u32,
     pub top_p: f64,
     pub repetition_penalty: f64,
+    /// Python `generation_parameters['min_new_tokens']` (default 1): the
+    /// remote client sends it as OpenAI `min_tokens` when > 1; the local
+    /// backend enforces it on the visible caption (see local.rs).
+    #[serde(default = "default_min_new_tokens")]
+    pub min_new_tokens: u32,
+    /// Python `disable_thinking`: skip the hidden-reasoning budget in the
+    /// local backend.
+    #[serde(default)]
+    pub disable_thinking: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_min_new_tokens() -> u32 {
+    1
 }
 
 impl Default for GenerationParams {
@@ -114,6 +127,8 @@ impl Default for GenerationParams {
             top_k: 50,
             top_p: 1.0,
             repetition_penalty: 1.0,
+            min_new_tokens: 1,
+            disable_thinking: false,
         }
     }
 }
@@ -160,6 +175,9 @@ struct ChatRequest<'a> {
     top_p: f64,
     top_k: u32,
     repetition_penalty: f64,
+    /// Python sends `min_tokens` only when `min_new_tokens > 1`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_tokens: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -237,6 +255,7 @@ pub fn caption_image(
         top_p: params.top_p,
         top_k: params.top_k,
         repetition_penalty: params.repetition_penalty,
+        min_tokens: (params.min_new_tokens > 1).then_some(params.min_new_tokens),
     };
     let url = format!("{base}/chat/completions");
     let mut request = reqwest::blocking::Client::new()
@@ -262,6 +281,59 @@ pub fn caption_image(
             CaptionError::UnexpectedResponse(serde_json::to_string(&body).unwrap_or_default())
         })?;
     Ok(strip_think_block(&content))
+}
+
+/// One text-only chat turn against the endpoint, greedy and capped - the
+/// AI-comparison judge call (Python `judge_captions`). Think blocks are
+/// left in place for the caller's parser, like Python.
+pub fn chat_text(config: &EndpointConfig, prompt: &str) -> Result<String, CaptionError> {
+    let base = config.base_url()?;
+    let model = config.resolve_model_name()?;
+    #[derive(Serialize)]
+    struct TextRequest<'a> {
+        model: &'a str,
+        messages: [TextMessage<'a>; 1],
+        temperature: u32,
+        max_tokens: u32,
+    }
+    #[derive(Serialize)]
+    struct TextMessage<'a> {
+        role: &'a str,
+        content: &'a str,
+    }
+    let payload = TextRequest {
+        model: &model,
+        messages: [TextMessage {
+            role: "user",
+            content: prompt,
+        }],
+        temperature: 0,
+        max_tokens: 2000,
+    };
+    let url = format!("{base}/chat/completions");
+    let mut request = reqwest::blocking::Client::new()
+        .post(&url)
+        .timeout(REQUEST_TIMEOUT)
+        .json(&payload);
+    if let Some(key) = &config.api_key {
+        if !key.trim().is_empty() {
+            request = request.bearer_auth(key.trim());
+        }
+    }
+    let response = request
+        .send()
+        .map_err(|source| CaptionError::Request { url, source })?;
+    let body: ChatResponse = response
+        .json()
+        .map_err(|source| CaptionError::UnexpectedResponse(source.to_string()))?;
+    let content = body
+        .choices
+        .first()
+        .and_then(|choice| choice.message.content.clone())
+        .ok_or_else(|| {
+            CaptionError::UnexpectedResponse(serde_json::to_string(&body).unwrap_or_default())
+        })?;
+    Ok(content)
 }
 
 #[cfg(test)]

@@ -8,6 +8,16 @@ use std::collections::HashMap;
 /// `PROMPT_TEMPLATE_PURPOSES`
 pub const PURPOSES: [&str; 5] = ["General", "Character", "Style", "Landscape", "Weapons"];
 
+/// Target image-generation models (keys of `PROMPT_TEMPLATES`).
+pub const MODELS: [&str; 6] = [
+    "SDXL",
+    "Flux.1",
+    "Flux.2",
+    "Z-Image",
+    "Krea 2 Turbo",
+    "Anima",
+];
+
 /// `PROMPT_TEMPLATE_CAPTIONERS`
 pub const CAPTIONERS: [&str; 4] = ["(none)", "Qwen3-VL", "Qwen3.5", "JoyCaption"];
 
