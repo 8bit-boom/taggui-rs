@@ -220,6 +220,7 @@ rem ^(CMakeCache.txt without the generated project^); the cmake crate then
 rem skips reconfiguration and every build dies with MSB1009. Remove any
 rem such broken build tree before building.
 call :purge_broken_cmake
+call :purge_cuda_mismatch
 
 rem ---------------------------------------------------------------------------
 rem 3. Build TagGUI-rs with the chosen features.
@@ -420,3 +421,23 @@ echo install.bat again - it is safe to re-run at any time.
 echo.
 pause
 exit /b 1
+
+:purge_cuda_mismatch
+rem CMake caches the toolkit it found at configure time and the cargo build
+rem script then skips re-configuring. If the chosen toolkit changed since
+rem that configure, drop the cached llama.cpp build so it is redone.
+if not defined CUDA_DIR exit /b 0
+set "CUDA_MARK=target\cuda_toolkit.txt"
+set "CUDA_OLD="
+if exist "!CUDA_MARK!" set /p CUDA_OLD=<"!CUDA_MARK!"
+if /i not "!CUDA_OLD!"=="!CUDA_DIR!" (
+    for /d %%F in ("target\release\build\llama-cpp-sys-2-*") do (
+        if exist "%%F\out\build" (
+            echo [build] CUDA toolkit changed - discarding the cached llama.cpp build...
+            rd /s /q "%%F\out\build"
+        )
+    )
+    if not exist target mkdir target
+    >"!CUDA_MARK!" echo !CUDA_DIR!
+)
+exit /b 0
