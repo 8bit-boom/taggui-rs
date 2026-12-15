@@ -542,7 +542,71 @@ fn generation_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     ui.end_row();
 }
 
+/// Repo id of the model whose files `path` points into (cheap: a prefix
+/// check against the models directory, no disk access).
+fn repo_of_path(app: &TagGuiApp, path: &str) -> Option<String> {
+    let relative = std::path::Path::new(path.trim())
+        .strip_prefix(app.models_dir())
+        .ok()?;
+    let mut parts = relative.components();
+    let owner = parts.next()?.as_os_str().to_string_lossy().into_owned();
+    let name = parts.next()?.as_os_str().to_string_lossy().into_owned();
+    Some(format!("{owner}/{name}"))
+}
+
+/// The model list (user models + built-in catalog). Choosing a downloaded
+/// model fills the path fields; choosing a missing one downloads it.
+fn model_picker(ui: &mut egui::Ui, app: &mut TagGuiApp, kind: tg_caption::catalog::ModelKind) {
+    let current_path = match kind {
+        tg_caption::catalog::ModelKind::Gguf => app.local_model_path.clone(),
+        tg_caption::catalog::ModelKind::WdTagger => app.wd_model_path.clone(),
+    };
+    let selected_text = match repo_of_path(app, &current_path) {
+        Some(repo) => repo,
+        None if current_path.trim().is_empty() => "Choose a model...".to_owned(),
+        None => "(custom path)".to_owned(),
+    };
+    let mut chosen: Option<(String, bool)> = None;
+    ui.horizontal(|ui| {
+        ui.label("Model");
+        egui::ComboBox::from_id_salt(("model_picker", kind as u8))
+            .width(250.0)
+            .selected_text(selected_text)
+            .show_ui(ui, |ui| {
+                for (repo, label, downloaded) in app.model_choices(kind) {
+                    if ui.selectable_label(false, label).clicked() {
+                        chosen = Some((repo, downloaded));
+                    }
+                }
+            });
+    });
+    if let Some((repo, downloaded)) = chosen {
+        if downloaded {
+            app.select_model(&repo);
+        } else if !app.download_active {
+            app.download_repo = repo;
+            app.download_files.clear();
+            app.start_download();
+        }
+    }
+    if app.download_active {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.small(
+                app.download_pending
+                    .as_deref()
+                    .map(|repo| format!("Downloading {repo}..."))
+                    .unwrap_or_default(),
+            );
+        });
+        for line in &app.download_progress {
+            ui.small(line);
+        }
+    }
+}
+
 fn local_gguf_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
+    model_picker(ui, app, tg_caption::catalog::ModelKind::Gguf);
     egui::Grid::new("local_settings").show(ui, |ui| {
         ui.label("Model GGUF");
         ui.add(egui::TextEdit::singleline(&mut app.local_model_path));
@@ -559,6 +623,7 @@ fn local_gguf_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
 }
 
 fn wd_tagger_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
+    model_picker(ui, app, tg_caption::catalog::ModelKind::WdTagger);
     egui::Grid::new("wd_settings").show(ui, |ui| {
         ui.label("model.onnx path");
         ui.add(egui::TextEdit::singleline(&mut app.wd_model_path));
@@ -681,20 +746,55 @@ pub fn caption_confirm_window(ctx: &egui::Context, app: &mut TagGuiApp) {
         });
 }
 
-/// Download GGUF / mmproj / ONNX models from the Hugging Face Hub into
-/// the app's models directory (`%APPDATA%/taggui-rs/models`).
+/// Model Manager (Python's dialog): your downloaded/added models with
+/// delete, plus "add from Hugging Face" - enter any repo id and it
+/// downloads the right files into the models directory.
 fn model_manager(ui: &mut egui::Ui, app: &mut TagGuiApp) {
-    egui::CollapsingHeader::new("Model Manager (downloads)")
+    egui::CollapsingHeader::new("Model Manager")
         .default_open(false)
         .show(ui, |ui| {
-            ui.label("Repository id");
-            ui.add(egui::TextEdit::singleline(&mut app.download_repo));
+            ui.small(format!("Models directory: {}", app.models_dir().display()));
+            ui.label("Your models");
+            let mut to_delete: Option<String> = None;
+            if app.settings.user_models.is_empty() {
+                ui.small("None yet - downloads below are added here.");
+            }
+            for repo in app.settings.user_models.clone() {
+                ui.horizontal(|ui| {
+                    let downloaded = app.local_model(&repo).is_some();
+                    ui.label(format!(
+                        "{repo} {}",
+                        if downloaded {
+                            "[downloaded]"
+                        } else {
+                            "[missing]"
+                        }
+                    ));
+                    if ui.small_button("Delete").clicked() {
+                        to_delete = Some(repo.clone());
+                    }
+                });
+            }
+            if let Some(repo) = to_delete {
+                app.delete_model(&repo);
+            }
+            ui.separator();
+            ui.label("Add from Hugging Face (repository id)");
+            ui.add(
+                egui::TextEdit::singleline(&mut app.download_repo)
+                    .hint_text("owner/name, e.g. Qwen/Qwen3-VL-8B-Instruct-GGUF"),
+            );
             ui.horizontal(|ui| {
+                let can_download = !app.download_active && !app.download_repo.trim().is_empty();
                 if ui
-                    .add_enabled(
-                        !app.download_fetching,
-                        egui::Button::new("Find model files"),
-                    )
+                    .add_enabled(can_download, egui::Button::new("Download and Add"))
+                    .clicked()
+                {
+                    app.download_files.clear();
+                    app.start_download();
+                }
+                if ui
+                    .add_enabled(!app.download_fetching, egui::Button::new("Show repo files"))
                     .clicked()
                 {
                     app.fetch_repo_files();
@@ -703,34 +803,17 @@ fn model_manager(ui: &mut egui::Ui, app: &mut TagGuiApp) {
                     ui.small("Looking up the repository...");
                 }
             });
-            ui.small("Quick picks:");
-            ui.horizontal_wrapped(|ui| {
-                for (label, repo) in [
-                    ("Qwen3-VL 4B (GGUF)", "ggml-org/Qwen3-VL-4B-Instruct-GGUF"),
-                    ("Qwen3-VL 8B (GGUF)", "ggml-org/Qwen3-VL-8B-Instruct-GGUF"),
-                    (
-                        "Qwen2.5-VL 7B (GGUF)",
-                        "ggml-org/Qwen2.5-VL-7B-Instruct-GGUF",
-                    ),
-                    (
-                        "WD EVA02-Large tagger (ONNX)",
-                        "SmilingWolf/wd-eva02-large-tagger-v3",
-                    ),
-                    (
-                        "WD ViT-Large tagger (ONNX)",
-                        "SmilingWolf/wd-vit-large-tagger-v3",
-                    ),
-                ] {
-                    if ui.small_button(label).clicked() {
-                        app.download_repo = repo.to_owned();
-                        app.fetch_repo_files();
-                    }
-                }
-            });
-            ui.label("Files (auto-filled by Find model files; edit to taste)");
+            ui.small(
+                "Downloads the right files automatically (a Q4_K_M or similar \
+                 quantization + the mmproj projector for GGUF, model.onnx + \
+                 selected_tags.csv for WD taggers). Or list files yourself:",
+            );
             ui.add(egui::TextEdit::singleline(&mut app.download_files));
             if ui
-                .add_enabled(!app.download_active, egui::Button::new("Download"))
+                .add_enabled(
+                    !app.download_active,
+                    egui::Button::new("Download listed files"),
+                )
                 .clicked()
             {
                 app.start_download();

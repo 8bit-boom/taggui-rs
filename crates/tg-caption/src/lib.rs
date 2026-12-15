@@ -3,6 +3,7 @@
 //! models via llama.cpp mtmd, and WD Tagger via ONNX Runtime.
 
 pub mod ai_compare;
+pub mod catalog;
 pub mod client;
 pub mod gpu;
 pub mod hf;

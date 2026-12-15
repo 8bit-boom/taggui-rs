@@ -161,6 +161,9 @@ pub struct TagGuiApp {
     /// auto-install suggestions).
     pub download_repo_files: Vec<String>,
     pub download_fetching: bool,
+    /// Repo of the download in flight; on completion it joins the model
+    /// list and is selected for the matching backend.
+    pub download_pending: Option<String>,
     pub extras: crate::extras::ExtrasState,
     /// Tag presets dock state (new/edit/delete dialogs).
     pub presets: crate::presets::PresetsState,
@@ -267,6 +270,7 @@ impl TagGuiApp {
             download_progress: Vec::new(),
             download_repo_files: Vec::new(),
             download_fetching: false,
+            download_pending: None,
             extras: crate::extras::ExtrasState::default(),
             presets: crate::presets::PresetsState::default(),
             active_profile: String::new(),
@@ -694,6 +698,118 @@ impl TagGuiApp {
         }
     }
 
+    /// Directory holding downloaded models (Settings, else the default).
+    pub fn models_dir(&self) -> PathBuf {
+        let configured = self.settings.models_directory_path.trim();
+        if configured.is_empty() {
+            dirs::config_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("taggui-rs")
+                .join("models")
+        } else {
+            PathBuf::from(configured)
+        }
+    }
+
+    /// Downloaded files of `repo`, if complete.
+    pub fn local_model(&self, repo: &str) -> Option<tg_caption::catalog::LocalModel> {
+        tg_caption::catalog::resolve_local(
+            &self.models_dir(),
+            repo,
+            tg_caption::catalog::kind_of_repo(repo),
+        )
+    }
+
+    /// Model picker entries for a backend: the user's repos first, then
+    /// the built-in catalog (Python's `get_all_models`). `(repo, label,
+    /// downloaded)`.
+    pub fn model_choices(
+        &self,
+        kind: tg_caption::catalog::ModelKind,
+    ) -> Vec<(String, String, bool)> {
+        let mut repos: Vec<(String, &str)> = self
+            .settings
+            .user_models
+            .iter()
+            .filter(|repo| tg_caption::catalog::kind_of_repo(repo) == kind)
+            .map(|repo| (repo.clone(), ""))
+            .collect();
+        for entry in tg_caption::catalog::CATALOG
+            .iter()
+            .filter(|e| e.kind == kind)
+        {
+            if !repos.iter().any(|(repo, _)| repo == entry.repo) {
+                repos.push((entry.repo.to_owned(), entry.note));
+            }
+        }
+        repos
+            .into_iter()
+            .map(|(repo, note)| {
+                let downloaded = self.local_model(&repo).is_some();
+                let mark = if downloaded {
+                    "[downloaded]"
+                } else {
+                    "[download]"
+                };
+                let label = if note.is_empty() {
+                    format!("{repo}  {mark}")
+                } else {
+                    format!("{repo}  ({note})  {mark}")
+                };
+                (repo, label, downloaded)
+            })
+            .collect()
+    }
+
+    /// Point the active backend's path fields at a downloaded model.
+    pub fn select_model(&mut self, repo: &str) {
+        let Some(local) = self.local_model(repo) else {
+            return;
+        };
+        match tg_caption::catalog::kind_of_repo(repo) {
+            tg_caption::catalog::ModelKind::Gguf => {
+                self.local_model_path = local.model.display().to_string();
+                self.local_mmproj_path = local
+                    .mmproj
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default();
+            }
+            tg_caption::catalog::ModelKind::WdTagger => {
+                self.wd_model_path = local.model.display().to_string();
+            }
+        }
+    }
+
+    /// A download finished: remember the repo and select it.
+    fn finish_download(&mut self, repo: &str) {
+        if self.local_model(repo).is_none() {
+            self.log(format!("{repo}: download incomplete - see progress above."));
+            return;
+        }
+        let built_in = tg_caption::catalog::CATALOG.iter().any(|e| e.repo == repo);
+        if !built_in && !self.settings.user_models.iter().any(|m| m == repo) {
+            self.settings.user_models.push(repo.to_owned());
+            let _ = self
+                .settings
+                .save(&tg_core::settings::default_config_path());
+        }
+        self.select_model(repo);
+        self.log(format!("{repo}: downloaded and selected."));
+    }
+
+    /// Delete a model's downloaded files (and drop it from the user list).
+    pub fn delete_model(&mut self, repo: &str) {
+        let dir = tg_caption::catalog::repo_dir(&self.models_dir(), repo);
+        if dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        self.settings.user_models.retain(|m| m != repo);
+        let _ = self
+            .settings
+            .save(&tg_core::settings::default_config_path());
+        self.log(format!("{repo}: removed."));
+    }
+
     /// Launch a background download of the Model Manager's repo/files.
     /// The worker locks the shared slot only briefly per progress update;
     /// the UI copies the slot every frame in `poll_background`.
@@ -708,14 +824,14 @@ impl TagGuiApp {
             .map(|file| file.trim().to_owned())
             .filter(|file| !file.is_empty())
             .collect();
-        if repo.is_empty() || files.is_empty() {
-            self.log("Enter a repository id and at least one file name.");
+        if repo.is_empty() {
+            self.log("Enter a repository id first.");
             return;
         }
-        let models_dir = dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("taggui-rs")
-            .join("models");
+        // No explicit file list: the worker lists the repo and picks the
+        // right quantization / projector / tagger files itself.
+        let models_dir = tg_caption::catalog::repo_dir(&self.models_dir(), &repo);
+        self.download_pending = Some(repo.clone());
         self.download_active = true;
         self.download_progress.clear();
         let slot = download_progress_slot();
@@ -724,9 +840,33 @@ impl TagGuiApp {
         download_done_flags()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        download_done_flags()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(Arc::clone(&done));
         thread::spawn(move || {
             let slot = slot_for_worker;
+            let mut files = files;
+            if files.is_empty() {
+                match hf::list_files(&repo, None) {
+                    Ok(listing) => {
+                        let kind = tg_caption::catalog::detect_kind(&listing)
+                            .unwrap_or_else(|| tg_caption::catalog::kind_of_repo(&repo));
+                        files = tg_caption::catalog::pick_files(kind, &listing);
+                    }
+                    Err(error) => {
+                        slot.lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .push(format!("{repo}: FAILED - {error}"));
+                    }
+                }
+                if files.is_empty() {
+                    slot.lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(format!("{repo}: no usable model files found"));
+                }
+            }
             for file in &files {
                 {
                     let mut slot_lock =
@@ -971,6 +1111,9 @@ impl TagGuiApp {
                 .all(|flag| flag.load(Ordering::Relaxed));
             if all_done {
                 self.download_active = false;
+                if let Some(repo) = self.download_pending.take() {
+                    self.finish_download(&repo);
+                }
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }

@@ -95,6 +95,11 @@ pub fn download_file(
     destination_dir: &Path,
     progress: &mut impl FnMut(u64, u64),
 ) -> Result<PathBuf, HfError> {
+    let destination = destination_dir.join(file);
+    // Already downloaded (a partial download only ever exists as `.part`).
+    if destination.is_file() {
+        return Ok(destination);
+    }
     let url = format!("https://huggingface.co/{repo}/resolve/main/{file}");
     let mut response = client(token)
         .get(&url)
@@ -106,14 +111,14 @@ pub fn download_file(
             source: DownloadSource::Request(source),
         })?;
     let total = response.content_length().unwrap_or(0);
-    let destination = destination_dir.join(file);
+    let partial = PathBuf::from(format!("{}.part", destination.display()));
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent).map_err(|source| HfError::Write {
             file: file.to_owned(),
             source,
         })?;
     }
-    let mut file_handle = File::create(&destination).map_err(|source| HfError::Write {
+    let mut file_handle = File::create(&partial).map_err(|source| HfError::Write {
         file: file.to_owned(),
         source,
     })?;
@@ -139,6 +144,11 @@ pub fn download_file(
         downloaded += read as u64;
         progress(downloaded, total);
     }
+    drop(file_handle);
+    std::fs::rename(&partial, &destination).map_err(|source| HfError::Write {
+        file: file.to_owned(),
+        source,
+    })?;
     Ok(destination)
 }
 

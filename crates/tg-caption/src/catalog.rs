@@ -1,0 +1,391 @@
+//! Built-in list of downloadable local models, and the logic that picks
+//! the right files out of a Hugging Face repository (the Rust analogue of
+//! the Python app's `MODELS` list + Model Manager).
+//!
+//! Local captioning here runs through llama.cpp, so the vision-language
+//! entries are GGUF repositories (a quantized model plus its `mmproj`
+//! vision projector). Taggers are ONNX repositories.
+
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelKind {
+    /// GGUF vision-language model (+ mmproj projector), run by llama.cpp.
+    Gguf,
+    /// WD tagger: `model.onnx` + `selected_tags.csv`.
+    WdTagger,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CatalogEntry {
+    pub repo: &'static str,
+    pub kind: ModelKind,
+    /// Short note shown next to the name (rough download size class).
+    pub note: &'static str,
+}
+
+/// Built-in models, in display order.
+pub const CATALOG: &[CatalogEntry] = &[
+    CatalogEntry {
+        repo: "Qwen/Qwen3-VL-2B-Instruct-GGUF",
+        kind: ModelKind::Gguf,
+        note: "small",
+    },
+    CatalogEntry {
+        repo: "Qwen/Qwen3-VL-4B-Instruct-GGUF",
+        kind: ModelKind::Gguf,
+        note: "medium",
+    },
+    CatalogEntry {
+        repo: "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+        kind: ModelKind::Gguf,
+        note: "large",
+    },
+    CatalogEntry {
+        repo: "ggml-org/Qwen2.5-VL-3B-Instruct-GGUF",
+        kind: ModelKind::Gguf,
+        note: "small",
+    },
+    CatalogEntry {
+        repo: "ggml-org/Qwen2.5-VL-7B-Instruct-GGUF",
+        kind: ModelKind::Gguf,
+        note: "large",
+    },
+    CatalogEntry {
+        repo: "ggml-org/Qwen2.5-VL-32B-Instruct-GGUF",
+        kind: ModelKind::Gguf,
+        note: "very large",
+    },
+    CatalogEntry {
+        repo: "SmilingWolf/wd-eva02-large-tagger-v3",
+        kind: ModelKind::WdTagger,
+        note: "best quality",
+    },
+    CatalogEntry {
+        repo: "SmilingWolf/wd-vit-large-tagger-v3",
+        kind: ModelKind::WdTagger,
+        note: "",
+    },
+    CatalogEntry {
+        repo: "SmilingWolf/wd-swinv2-tagger-v3",
+        kind: ModelKind::WdTagger,
+        note: "",
+    },
+    CatalogEntry {
+        repo: "SmilingWolf/wd-convnext-tagger-v3",
+        kind: ModelKind::WdTagger,
+        note: "",
+    },
+    CatalogEntry {
+        repo: "SmilingWolf/wd-vit-tagger-v3",
+        kind: ModelKind::WdTagger,
+        note: "fast",
+    },
+    CatalogEntry {
+        repo: "SmilingWolf/wd-v1-4-moat-tagger-v2",
+        kind: ModelKind::WdTagger,
+        note: "v2",
+    },
+    CatalogEntry {
+        repo: "SmilingWolf/wd-v1-4-swinv2-tagger-v2",
+        kind: ModelKind::WdTagger,
+        note: "v2",
+    },
+    CatalogEntry {
+        repo: "SmilingWolf/wd-v1-4-convnext-tagger-v2",
+        kind: ModelKind::WdTagger,
+        note: "v2",
+    },
+    CatalogEntry {
+        repo: "SmilingWolf/wd-v1-4-convnextv2-tagger-v2",
+        kind: ModelKind::WdTagger,
+        note: "v2",
+    },
+    CatalogEntry {
+        repo: "SmilingWolf/wd-v1-4-vit-tagger-v2",
+        kind: ModelKind::WdTagger,
+        note: "v2",
+    },
+];
+
+/// Guess the kind of a repository from its file list (user-added repos).
+pub fn detect_kind(files: &[String]) -> Option<ModelKind> {
+    let has = |suffix: &str| files.iter().any(|f| f.to_lowercase().ends_with(suffix));
+    if has("selected_tags.csv") && has(".onnx") {
+        Some(ModelKind::WdTagger)
+    } else if has(".gguf") {
+        Some(ModelKind::Gguf)
+    } else {
+        None
+    }
+}
+
+/// The kind of `repo`: the catalog's, else a guess from the repo name.
+pub fn kind_of_repo(repo: &str) -> ModelKind {
+    if let Some(entry) = CATALOG.iter().find(|entry| entry.repo == repo) {
+        return entry.kind;
+    }
+    let lower = repo.to_lowercase();
+    if lower.contains("tagger") || lower.contains("wd-") {
+        ModelKind::WdTagger
+    } else {
+        ModelKind::Gguf
+    }
+}
+
+/// Position of `needle` in `order` (earlier = preferred); unknown = last.
+fn rank(name: &str, order: &[&str]) -> usize {
+    let lower = name.to_lowercase();
+    order
+        .iter()
+        .position(|key| lower.contains(key))
+        .unwrap_or(order.len())
+}
+
+/// Split a shard name `stem-00001-of-00003.gguf` into `(stem, index)`.
+fn shard_info(name: &str) -> Option<(String, u32)> {
+    let stem = name.strip_suffix(".gguf")?;
+    let (head, total) = stem.rsplit_once("-of-")?;
+    if total.len() != 5 || !total.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (prefix, index) = head.rsplit_once('-')?;
+    if index.len() != 5 || !index.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((format!("{prefix}-of-{total}"), index.parse().ok()?))
+}
+
+/// Pick the files to download from a repo's file list. For GGUF repos:
+/// one quantization (all shards if split) plus one mmproj projector. For
+/// taggers: the ONNX model and `selected_tags.csv`. The first returned
+/// file is the model itself (the first shard when split).
+pub fn pick_files(kind: ModelKind, files: &[String]) -> Vec<String> {
+    match kind {
+        ModelKind::WdTagger => {
+            let mut picked = Vec::new();
+            if let Some(model) = files
+                .iter()
+                .find(|f| f.as_str() == "model.onnx")
+                .or_else(|| files.iter().find(|f| f.to_lowercase().ends_with(".onnx")))
+            {
+                picked.push(model.clone());
+            }
+            if let Some(tags) = files
+                .iter()
+                .find(|f| f.to_lowercase().ends_with("selected_tags.csv"))
+            {
+                picked.push(tags.clone());
+            }
+            picked
+        }
+        ModelKind::Gguf => {
+            let ggufs: Vec<&String> = files
+                .iter()
+                .filter(|f| f.to_lowercase().ends_with(".gguf"))
+                .collect();
+            let is_mmproj = |f: &str| f.to_lowercase().contains("mmproj");
+            let mut models: Vec<&String> = ggufs
+                .iter()
+                .copied()
+                .filter(|f| !is_mmproj(f.as_str()))
+                .collect();
+            models.sort_by_key(|f| {
+                rank(
+                    f,
+                    &[
+                        "q4_k_m", "q4_k_s", "q5_k_m", "q5_k_s", "q6_k", "q8_0", "q4_0",
+                    ],
+                )
+            });
+            let mut picked: Vec<String> = Vec::new();
+            if let Some(first) = models.first() {
+                if let Some((group, _)) = shard_info(first) {
+                    let mut shards: Vec<(u32, &String)> = models
+                        .iter()
+                        .filter_map(|f| {
+                            shard_info(f)
+                                .filter(|(g, _)| *g == group)
+                                .map(|(_, i)| (i, *f))
+                        })
+                        .collect();
+                    shards.sort();
+                    picked.extend(shards.into_iter().map(|(_, f)| f.clone()));
+                } else {
+                    picked.push((*first).clone());
+                }
+            }
+            let mut projectors: Vec<&String> = ggufs
+                .iter()
+                .copied()
+                .filter(|f| is_mmproj(f.as_str()))
+                .collect();
+            projectors.sort_by_key(|f| rank(f, &["f16", "bf16", "q8_0", "f32"]));
+            if let Some(projector) = projectors.first() {
+                picked.push((*projector).clone());
+            }
+            picked
+        }
+    }
+}
+
+/// Where a repo's files live inside the models directory.
+pub fn repo_dir(models_dir: &Path, repo: &str) -> PathBuf {
+    models_dir.join(repo)
+}
+
+fn list_relative(dir: &Path, base: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            list_relative(&path, base, out);
+        } else if let Ok(relative) = path.strip_prefix(base) {
+            let name = relative.to_string_lossy().replace('\\', "/");
+            if !name.ends_with(".part") {
+                out.push(name);
+            }
+        }
+    }
+}
+
+/// Paths of a downloaded model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalModel {
+    /// The GGUF (first shard) or `model.onnx`.
+    pub model: PathBuf,
+    /// The mmproj projector (GGUF only).
+    pub mmproj: Option<PathBuf>,
+}
+
+/// Find the downloaded files of `repo` under `models_dir`, if complete.
+pub fn resolve_local(models_dir: &Path, repo: &str, kind: ModelKind) -> Option<LocalModel> {
+    let dir = repo_dir(models_dir, repo);
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut files = Vec::new();
+    list_relative(&dir, &dir, &mut files);
+    let picked = pick_files(kind, &files);
+    let model = dir.join(picked.first()?);
+    match kind {
+        ModelKind::WdTagger => {
+            // The tagger needs its tag list next to the model.
+            picked.get(1)?;
+            Some(LocalModel {
+                model,
+                mmproj: None,
+            })
+        }
+        ModelKind::Gguf => {
+            let projector = picked
+                .iter()
+                .find(|f| f.to_lowercase().contains("mmproj"))
+                .map(|f| dir.join(f));
+            Some(LocalModel {
+                model,
+                mmproj: projector,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn gguf_prefers_q4_k_m_and_f16_projector() {
+        let files = names(&[
+            "README.md",
+            "Model-Q8_0.gguf",
+            "Model-Q4_K_M.gguf",
+            "mmproj-Model-Q8_0.gguf",
+            "mmproj-Model-f16.gguf",
+        ]);
+        assert_eq!(
+            pick_files(ModelKind::Gguf, &files),
+            names(&["Model-Q4_K_M.gguf", "mmproj-Model-f16.gguf"])
+        );
+    }
+
+    #[test]
+    fn gguf_falls_back_to_q8_when_no_q4() {
+        let files = names(&["m-Q8_0.gguf", "mmproj-m-Q8_0.gguf"]);
+        assert_eq!(
+            pick_files(ModelKind::Gguf, &files),
+            names(&["m-Q8_0.gguf", "mmproj-m-Q8_0.gguf"])
+        );
+    }
+
+    #[test]
+    fn split_gguf_picks_all_shards_in_order() {
+        let files = names(&[
+            "m-Q4_K_M-00002-of-00002.gguf",
+            "m-Q4_K_M-00001-of-00002.gguf",
+            "m-Q8_0-00001-of-00003.gguf",
+            "mmproj-m-f16.gguf",
+        ]);
+        assert_eq!(
+            pick_files(ModelKind::Gguf, &files),
+            names(&[
+                "m-Q4_K_M-00001-of-00002.gguf",
+                "m-Q4_K_M-00002-of-00002.gguf",
+                "mmproj-m-f16.gguf",
+            ])
+        );
+    }
+
+    #[test]
+    fn wd_picks_model_and_tags() {
+        let files = names(&[
+            "config.json",
+            "model.onnx",
+            "selected_tags.csv",
+            "x.safetensors",
+        ]);
+        assert_eq!(
+            pick_files(ModelKind::WdTagger, &files),
+            names(&["model.onnx", "selected_tags.csv"])
+        );
+    }
+
+    #[test]
+    fn detects_kind_from_files() {
+        assert_eq!(
+            detect_kind(&names(&["model.onnx", "selected_tags.csv"])),
+            Some(ModelKind::WdTagger)
+        );
+        assert_eq!(detect_kind(&names(&["a.gguf"])), Some(ModelKind::Gguf));
+        assert_eq!(detect_kind(&names(&["config.json"])), None);
+    }
+
+    #[test]
+    fn catalog_repos_are_unique_and_valid() {
+        let mut seen = std::collections::HashSet::new();
+        for entry in CATALOG {
+            assert!(entry.repo.split('/').count() == 2, "{}", entry.repo);
+            assert!(seen.insert(entry.repo), "duplicate {}", entry.repo);
+        }
+    }
+
+    #[test]
+    fn resolve_local_finds_downloaded_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_path = dir.path().join("o/r");
+        std::fs::create_dir_all(&repo_path).unwrap();
+        assert_eq!(resolve_local(dir.path(), "o/r", ModelKind::Gguf), None);
+        std::fs::write(repo_path.join("m-Q4_K_M.gguf"), b"x").unwrap();
+        std::fs::write(repo_path.join("mmproj-m-f16.gguf"), b"x").unwrap();
+        std::fs::write(repo_path.join("m-Q8_0.gguf.part"), b"x").unwrap();
+        let local = resolve_local(dir.path(), "o/r", ModelKind::Gguf).unwrap();
+        assert_eq!(local.model, repo_path.join("m-Q4_K_M.gguf"));
+        assert_eq!(local.mmproj, Some(repo_path.join("mmproj-m-f16.gguf")));
+    }
+}
