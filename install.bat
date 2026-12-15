@@ -132,6 +132,26 @@ if %errorlevel% equ 0 (
     if defined NVCC_PATH (
         echo [gpu] CUDA toolkit found - building with CUDA support.
         set "BUILD_FEATURES=--features tg-caption/cuda"
+        rem Compile the CUDA kernels only for the installed GPU(s) instead of
+        rem every architecture: this is what makes the llama.cpp step take
+        rem minutes instead of an hour. An existing CMAKE_CUDA_ARCHITECTURES
+        rem value wins. ^(compute_cap "8.9" -^> "89"^)
+        if not defined CMAKE_CUDA_ARCHITECTURES (
+            set "CUDA_ARCHS="
+            for /f "tokens=1,2 delims=." %%A in ('nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2^>nul') do (
+                if not "%%B"=="" (
+                    if defined CUDA_ARCHS (
+                        set "CUDA_ARCHS=!CUDA_ARCHS!;%%A%%B"
+                    ) else (
+                        set "CUDA_ARCHS=%%A%%B"
+                    )
+                )
+            )
+            if defined CUDA_ARCHS (
+                set "CMAKE_CUDA_ARCHITECTURES=!CUDA_ARCHS!"
+                echo [gpu] Compiling CUDA kernels only for this GPU ^(architecture !CUDA_ARCHS!^) - much faster.
+            )
+        )
         goto :gpu_done
     )
     echo [gpu] CUDA toolkit not installed. It enables GPU-accelerated local
