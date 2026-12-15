@@ -138,8 +138,10 @@ if %errorlevel% equ 0 (
         rem value wins. ^(compute_cap "8.9" -^> "89"^)
         if not defined CMAKE_CUDA_ARCHITECTURES (
             set "CUDA_ARCHS="
-            for /f "tokens=1,2 delims=." %%A in ('nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2^>nul') do (
-                if not "%%B"=="" (
+            for /f "tokens=1,2 delims=." %%A in ('nvidia-smi --query-gpu=compute_cap "--format=csv,noheader" 2^>nul') do (
+                set "CAP_OK="
+                echo %%A%%B| findstr /r /x "[0-9][0-9]*" >nul 2>&1 && set "CAP_OK=1"
+                if defined CAP_OK if not "%%B"=="" (
                     if defined CUDA_ARCHS (
                         set "CUDA_ARCHS=!CUDA_ARCHS!;%%A%%B"
                     ) else (
