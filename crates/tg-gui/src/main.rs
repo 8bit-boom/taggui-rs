@@ -49,10 +49,12 @@ fn main() -> Result<(), eframe::Error> {
             Settings::default()
         }
     };
+    let window_size = settings.window_size.unwrap_or([1400.0, 900.0]);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("TagGUI-rs")
-            .with_inner_size([1400.0, 900.0]),
+            .with_inner_size(window_size)
+            .with_maximized(settings.window_maximized),
         ..Default::default()
     };
     let result = eframe::run_native(

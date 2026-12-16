@@ -5,11 +5,23 @@ use egui::{Color32, Vec2};
 
 use crate::app::TagGuiApp;
 
+/// A settings label that explains itself on hover.
+fn hint_label(ui: &mut egui::Ui, text: &str, tip: &str) {
+    ui.add(egui::Label::new(text).sense(egui::Sense::hover()))
+        .on_hover_text(tip);
+}
+
 /// Top bar: folder opening, the filter input, and counters.
 pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
     egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
         ui.horizontal(|ui| {
-            if ui.button("Open Folder...").clicked() {
+            if ui
+                .button("Open Folder...")
+                .on_hover_text(
+                    "Open a folder of images (you can also drop a folder onto the window).",
+                )
+                .clicked()
+            {
                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                     app.open_folder(folder);
                 }
@@ -31,10 +43,18 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
                 ui.checkbox(&mut app.show_captioner, "Auto-captioner");
                 ui.checkbox(&mut app.show_dataset, "Dataset statistics");
             });
-            if ui.button("Settings...").clicked() {
+            if ui
+                .button("Settings...")
+                .on_hover_text("Application settings.")
+                .clicked()
+            {
                 app.settings_open = true;
             }
-            if ui.button("Convert Images...").clicked() {
+            if ui
+                .button("Convert Images...")
+                .on_hover_text("Batch-convert images to another format.")
+                .clicked()
+            {
                 crate::convert::open(app);
             }
             if ui
@@ -44,7 +64,11 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
             {
                 crate::logging::open_log_dir();
             }
-            if ui.button("Compare Prompts...").clicked() {
+            if ui
+                .button("Compare Prompts...")
+                .on_hover_text("Caption the same images with two prompts and compare the results.")
+                .clicked()
+            {
                 crate::compare::open(app);
             }
             let filter_response = ui.add(
@@ -411,13 +435,13 @@ pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
 
 fn remote_api_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     egui::Grid::new("remote_settings").show(ui, |ui| {
-        ui.label("Server URL");
+        hint_label(ui, "Server URL", "Base URL of an OpenAI-compatible server (vLLM, SGLang, llama-server...), e.g. http://127.0.0.1:8000/v1.");
         ui.add(egui::TextEdit::singleline(&mut app.api_base_url));
         ui.end_row();
-        ui.label("API key");
+        hint_label(ui, "API key", "Only needed if the server requires one. Stored in your settings file.");
         ui.add(egui::TextEdit::singleline(&mut app.api_key).password(true));
         ui.end_row();
-        ui.label("Model (blank = detect)");
+        hint_label(ui, "Model (blank = detect)", "Model name sent to the server. Leave blank to use the first model the server reports.");
         ui.add(egui::TextEdit::singleline(&mut app.api_model_name));
         ui.end_row();
         generation_grid(ui, app);
@@ -494,25 +518,45 @@ fn prompt_template_picker(ui: &mut egui::Ui, app: &mut TagGuiApp) {
 }
 
 fn generation_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
-    ui.label("Prompt");
+    hint_label(
+        ui,
+        "Prompt",
+        "The instruction sent to the model together with each image.",
+    );
     ui.add(egui::TextEdit::multiline(&mut app.caption_prompt).desired_rows(3));
     ui.end_row();
-    ui.label("Prompt template");
+    hint_label(
+        ui,
+        "Prompt template",
+        "Pick a ready-made prompt for a target image model and purpose, then press Insert.",
+    );
     ui.vertical(|ui| prompt_template_picker(ui, app));
     ui.end_row();
-    ui.label("Max tokens");
+    hint_label(
+        ui,
+        "Max tokens",
+        "Longest caption to generate, in tokens (about 0.75 words each).",
+    );
     ui.add(egui::DragValue::new(&mut app.max_tokens).range(1..=2000));
     ui.end_row();
-    ui.label("Skip tagged images");
+    hint_label(
+        ui,
+        "Skip tagged images",
+        "Leave images that already have tags untouched.",
+    );
     ui.checkbox(
         &mut app.skip_already_captioned,
         "Skip images that already have tags",
     );
     ui.end_row();
-    ui.label("Test run (0 = off)");
+    hint_label(ui, "Test run (0 = off)", "Caption only the first N images to check settings before a full run. 0 captions everything selected.");
     ui.add(egui::DragValue::new(&mut app.test_run_count).range(0..=1000));
     ui.end_row();
-    ui.label("Caption position");
+    hint_label(
+        ui,
+        "Caption position",
+        "Where the new caption goes among the image's existing tags.",
+    );
     egui::ComboBox::from_id_salt("caption_position")
         .selected_text(app.caption_position.as_str())
         .show_ui(ui, |ui| {
@@ -531,27 +575,43 @@ fn generation_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
 
 /// Advanced sampling knobs and preset pickers (collapsed by default).
 fn sampling_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
-    ui.label("Sampling");
+    hint_label(ui, "Sampling", "On: randomised output using temperature/top-k/top-p. Off: always the most likely token (repeatable).");
     ui.checkbox(&mut app.do_sample, "");
     ui.end_row();
-    ui.label("Temperature");
+    hint_label(
+        ui,
+        "Temperature",
+        "Higher = more varied captions, lower = more predictable. Only used with Sampling on.",
+    );
     ui.add(
         egui::DragValue::new(&mut app.temperature)
             .range(0.0..=2.0)
             .speed(0.01),
     );
     ui.end_row();
-    ui.label("Top-k");
+    hint_label(
+        ui,
+        "Top-k",
+        "Only choose among the k most likely next tokens (0 = no limit).",
+    );
     ui.add(egui::DragValue::new(&mut app.settings.top_k).range(0..=1000));
     ui.end_row();
-    ui.label("Top-p");
+    hint_label(
+        ui,
+        "Top-p",
+        "Only choose among the most likely tokens whose probabilities add up to p.",
+    );
     ui.add(
         egui::DragValue::new(&mut app.settings.top_p)
             .range(0.0..=1.0)
             .speed(0.01),
     );
     ui.end_row();
-    ui.label("Repetition penalty");
+    hint_label(
+        ui,
+        "Repetition penalty",
+        "Above 1.0 discourages repeating the same words.",
+    );
     ui.add(
         egui::DragValue::new(&mut app.settings.repetition_penalty)
             .range(0.5..=2.0)
@@ -559,7 +619,11 @@ fn sampling_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     );
     ui.end_row();
     // Python: "Apply Preset" / "Apply" next to the preset pickers.
-    ui.label("Generation preset");
+    hint_label(
+        ui,
+        "Generation preset",
+        "Recommended sampling values for a model family. Press Apply to use them.",
+    );
     ui.horizontal(|ui| {
         let names: Vec<&str> = tg_caption::presets::GENERATION_PRESETS
             .iter()
@@ -581,7 +645,7 @@ fn sampling_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
         }
     });
     ui.end_row();
-    ui.label("Load preset");
+    hint_label(ui, "Load preset", "Recommended local-model settings (GPU layers etc.) for a model class. Press Apply to use them.");
     ui.horizontal(|ui| {
         let names: Vec<&str> = tg_caption::presets::LOAD_PRESETS
             .iter()
@@ -669,13 +733,13 @@ fn model_picker(ui: &mut egui::Ui, app: &mut TagGuiApp, kind: tg_caption::catalo
 fn local_gguf_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     model_picker(ui, app, tg_caption::catalog::ModelKind::Gguf);
     egui::Grid::new("local_settings").show(ui, |ui| {
-        ui.label("Model GGUF");
+        hint_label(ui, "Model GGUF", "Path to the model weights (.gguf).");
         ui.add(egui::TextEdit::singleline(&mut app.local_model_path));
         ui.end_row();
-        ui.label("mmproj GGUF");
+        hint_label(ui, "mmproj GGUF", "Path to the image projector (mmproj .gguf). Vision models cannot see images without it.");
         ui.add(egui::TextEdit::singleline(&mut app.local_mmproj_path));
         ui.end_row();
-        ui.label("GPU layers");
+        hint_label(ui, "GPU layers", "How many model layers to put on the GPU. 0 = CPU only, 999 = everything that fits.");
         ui.add(egui::DragValue::new(&mut app.local_gpu_layers).range(0..=999));
         ui.end_row();
         generation_grid(ui, app);
@@ -687,23 +751,39 @@ fn local_gguf_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
 fn wd_tagger_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     model_picker(ui, app, tg_caption::catalog::ModelKind::WdTagger);
     egui::Grid::new("wd_settings").show(ui, |ui| {
-        ui.label("model.onnx path");
+        hint_label(
+            ui,
+            "model.onnx path",
+            "Path to the WD tagger model.onnx. selected_tags.csv must sit next to it.",
+        );
         ui.add(egui::TextEdit::singleline(&mut app.wd_model_path));
         ui.end_row();
-        ui.label("Min probability");
+        hint_label(
+            ui,
+            "Min probability",
+            "Only keep tags the tagger is at least this sure about (0.35 is a common choice).",
+        );
         ui.add(
             egui::DragValue::new(&mut app.wd_min_probability)
                 .range(0.01..=1.0)
                 .speed(0.01),
         );
         ui.end_row();
-        ui.label("Max tags");
+        hint_label(
+            ui,
+            "Max tags",
+            "Keep at most this many tags per image, most likely first.",
+        );
         ui.add(egui::DragValue::new(&mut app.wd_max_tags).range(1..=999));
         ui.end_row();
-        ui.label("Tags to exclude");
+        hint_label(ui, "Tags to exclude", "Comma-separated tags to never add.");
         ui.add(egui::TextEdit::singleline(&mut app.wd_tags_to_exclude));
         ui.end_row();
-        ui.label("Caption position");
+        hint_label(
+            ui,
+            "Caption position",
+            "Where the new caption goes among the image's existing tags.",
+        );
         egui::ComboBox::from_id_salt("wd_caption_position")
             .selected_text(app.caption_position.as_str())
             .show_ui(ui, |ui| {

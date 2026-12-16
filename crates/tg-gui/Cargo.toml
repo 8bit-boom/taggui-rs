@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 tg-core.workspace = true
 tg-caption = { path = "../tg-caption" }
-eframe = "0.33"
+eframe = { version = "0.33", features = ["persistence"] }
 egui = "0.33"
 image.workspace = true
 rfd = "0.15"

@@ -47,6 +47,14 @@ pub struct Settings {
     pub user_models: Vec<String>,
     /// Most-recently opened image folders, newest first (the "Recent" menu).
     pub recent_folders: Vec<String>,
+    /// Main window size in points, restored on the next start.
+    pub window_size: Option<[f32; 2]>,
+    pub window_maximized: bool,
+    /// View menu state (which side panels are shown).
+    pub show_presets: bool,
+    pub show_tags: bool,
+    pub show_captioner: bool,
+    pub show_dataset: bool,
     /// Sampling knobs for caption generation (Python's advanced-captioning
     /// settings; the remote/local backends pass them straight through).
     pub top_k: u32,
@@ -163,6 +171,12 @@ impl Default for Settings {
             models_directory_path: String::new(),
             user_models: Vec::new(),
             recent_folders: Vec::new(),
+            window_size: None,
+            window_maximized: false,
+            show_presets: true,
+            show_tags: true,
+            show_captioner: true,
+            show_dataset: true,
             top_k: 50,
             top_p: 1.0,
             repetition_penalty: 1.0,
@@ -276,5 +290,24 @@ mod tests {
         };
         assert_eq!(settings.effective_tag_separator(), "\n");
         assert_eq!(Settings::default().effective_tag_separator(), ", ");
+    }
+
+    #[test]
+    fn window_and_view_state_round_trip_and_old_files_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // A settings file from before these fields existed still loads.
+        std::fs::write(&path, "tag_separator = \", \"\n").unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert!(loaded.show_tags && loaded.show_dataset && loaded.window_size.is_none());
+        let settings = Settings {
+            window_size: Some([1200.0, 800.0]),
+            show_presets: false,
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        let again = Settings::load(&path).unwrap();
+        assert_eq!(again.window_size, Some([1200.0, 800.0]));
+        assert!(!again.show_presets && again.show_captioner);
     }
 }

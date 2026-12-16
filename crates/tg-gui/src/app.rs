@@ -198,6 +198,12 @@ pub struct TagGuiApp {
 
 impl TagGuiApp {
     pub fn new(settings: Settings) -> Self {
+        let (show_presets, show_tags, show_captioner, show_dataset) = (
+            settings.show_presets,
+            settings.show_tags,
+            settings.show_captioner,
+            settings.show_dataset,
+        );
         let (thumbnail_tx, thumbnail_rx) = mpsc::channel();
         let (viewer_tx, viewer_rx) = mpsc::channel();
         let (_caption_tx, caption_rx) = mpsc::channel();
@@ -232,10 +238,10 @@ impl TagGuiApp {
             viewer_requests: Arc::new(Mutex::new(VecDeque::new())),
             thumbnail_requests: Arc::new(Mutex::new(VecDeque::new())),
             zoom: 1.0,
-            show_presets: true,
-            show_tags: true,
-            show_captioner: true,
-            show_dataset: true,
+            show_presets,
+            show_tags,
+            show_captioner,
+            show_dataset,
             pan: egui::Vec2::ZERO,
             backend: CaptionBackend::RemoteApi,
             api_base_url: String::from("http://127.0.0.1:8000/v1"),
@@ -1368,6 +1374,21 @@ impl eframe::App for TagGuiApp {
         if self.vllm.status == super::vllm_server::Status::Starting {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
+        // Remember the window geometry for the next start (unless maximized:
+        // keep the last normal size so un-maximizing restores it).
+        ctx.input(|input| {
+            let viewport = input.viewport();
+            let maximized = viewport.maximized.unwrap_or(false);
+            self.settings.window_maximized = maximized;
+            if !maximized && !viewport.minimized.unwrap_or(false) {
+                if let Some(rect) = viewport.inner_rect {
+                    let size = rect.size();
+                    if size.x >= 600.0 && size.y >= 400.0 {
+                        self.settings.window_size = Some([size.x, size.y]);
+                    }
+                }
+            }
+        });
         self.handle_shortcuts(ctx);
         self.poll_background(ctx);
         if self.caption_running {
@@ -1423,6 +1444,10 @@ impl eframe::App for TagGuiApp {
 
     fn on_exit(&mut self, _glow: Option<&eframe::glow::Context>) {
         self.vllm.stop();
+        self.settings.show_presets = self.show_presets;
+        self.settings.show_tags = self.show_tags;
+        self.settings.show_captioner = self.show_captioner;
+        self.settings.show_dataset = self.show_dataset;
         // Persist settings.
         let _ = self
             .settings
