@@ -589,7 +589,7 @@ fn model_picker(ui: &mut egui::Ui, app: &mut TagGuiApp, kind: tg_caption::catalo
     });
     if let Some((repo, downloaded)) = chosen {
         if downloaded {
-            app.select_model(&repo);
+            app.select_model_with_projector(&repo);
         } else if !app.download_active {
             app.download_repo = repo;
             app.download_files.clear();

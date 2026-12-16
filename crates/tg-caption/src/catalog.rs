@@ -24,6 +24,25 @@ pub struct CatalogEntry {
     pub note: &'static str,
 }
 
+/// Vision models whose projector (`mmproj`) is published in a different
+/// repository than the weights: `(substring of the model repo name,
+/// projector repo, projector file)`. Without the projector a model cannot
+/// see images.
+pub const COMPANION_PROJECTORS: &[(&str, &str, &str)] = &[(
+    "joycaption-beta-one",
+    "concedo/llama-joycaption-beta-one-hf-llava-mmproj-gguf",
+    "llama-joycaption-beta-one-llava-mmproj-model-f16.gguf",
+)];
+
+/// The separate projector repo and file for `repo`, if it needs one.
+pub fn companion_projector(repo: &str) -> Option<(&'static str, &'static str)> {
+    let lower = repo.to_lowercase();
+    COMPANION_PROJECTORS
+        .iter()
+        .find(|(needle, _, _)| lower.contains(needle))
+        .map(|(_, projector_repo, file)| (*projector_repo, *file))
+}
+
 /// Built-in models, in display order.
 pub const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
@@ -283,7 +302,12 @@ pub fn resolve_local(models_dir: &Path, repo: &str, kind: ModelKind) -> Option<L
             let projector = picked
                 .iter()
                 .find(|f| f.to_lowercase().contains("mmproj"))
-                .map(|f| dir.join(f));
+                .map(|f| dir.join(f))
+                .or_else(|| {
+                    let (projector_repo, file) = companion_projector(repo)?;
+                    let path = repo_dir(models_dir, projector_repo).join(file);
+                    path.is_file().then_some(path)
+                });
             Some(LocalModel {
                 model,
                 mmproj: projector,
@@ -298,6 +322,14 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn joycaption_has_a_companion_projector() {
+        let (repo, file) =
+            companion_projector("mradermacher/llama-joycaption-beta-one-hf-llava-GGUF").unwrap();
+        assert!(repo.contains("mmproj") && file.contains("mmproj"));
+        assert!(companion_projector("Qwen/Qwen3-VL-8B-Instruct-GGUF").is_none());
     }
 
     #[test]

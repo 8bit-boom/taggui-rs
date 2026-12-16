@@ -164,6 +164,9 @@ pub struct TagGuiApp {
     /// Repo of the download in flight; on completion it joins the model
     /// list and is selected for the matching backend.
     pub download_pending: Option<String>,
+    /// A projector-only download is running for this model repo; select the
+    /// model again when it finishes.
+    projector_for: Option<String>,
     pub extras: crate::extras::ExtrasState,
     /// Tag presets dock state (new/edit/delete dialogs).
     pub presets: crate::presets::PresetsState,
@@ -271,6 +274,7 @@ impl TagGuiApp {
             download_repo_files: Vec::new(),
             download_fetching: false,
             download_pending: None,
+            projector_for: None,
             extras: crate::extras::ExtrasState::default(),
             presets: crate::presets::PresetsState::default(),
             active_profile: String::new(),
@@ -784,6 +788,14 @@ impl TagGuiApp {
 
     /// A download finished: remember the repo and select it.
     fn finish_download(&mut self, repo: &str) {
+        if let Some(model_repo) = self.projector_for.take() {
+            // The model's separate projector just finished downloading.
+            self.select_model(&model_repo);
+            self.log(format!(
+                "{repo}: projector downloaded; {model_repo} selected."
+            ));
+            return;
+        }
         if self.local_model(repo).is_none() {
             self.log(format!("{repo}: download incomplete - see progress above."));
             return;
@@ -795,8 +807,29 @@ impl TagGuiApp {
                 .settings
                 .save(&tg_core::settings::default_config_path());
         }
-        self.select_model(repo);
+        self.select_model_with_projector(repo);
         self.log(format!("{repo}: downloaded and selected."));
+    }
+
+    /// Select a model and, if it is a vision model whose projector lives in
+    /// another repo (JoyCaption) and is not on disk yet, fetch it.
+    pub fn select_model_with_projector(&mut self, repo: &str) {
+        self.select_model(repo);
+        let missing_projector = self
+            .local_model(repo)
+            .is_some_and(|local| local.mmproj.is_none());
+        if let (true, Some((projector_repo, file))) = (
+            missing_projector,
+            tg_caption::catalog::companion_projector(repo),
+        ) {
+            self.log(format!(
+                "{repo} has no projector; downloading {file} from {projector_repo}..."
+            ));
+            self.projector_for = Some(repo.to_owned());
+            self.download_repo = projector_repo.to_owned();
+            self.download_files = file.to_owned();
+            self.start_download();
+        }
     }
 
     /// Delete a model's downloaded files (and drop it from the user list).

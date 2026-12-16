@@ -78,6 +78,17 @@ pub fn spawn_caption_run(
                 );
             }
             let mmproj = settings.local_mmproj_path.trim().to_owned();
+            if mmproj.is_empty() || !Path::new(&mmproj).is_file() {
+                return Err(format!(
+                    "No image projector (mmproj) is set for {} - without it the model cannot \
+                     see the images and would invent captions. Pick the model again in the \
+                     Model Manager (it downloads the projector too) or set the mmproj path.",
+                    Path::new(&model_path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                ));
+            }
             let config = LocalModelConfig {
                 model_path: PathBuf::from(&model_path),
                 mmproj_path: if mmproj.is_empty() {
