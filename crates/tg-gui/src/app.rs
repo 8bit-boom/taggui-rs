@@ -97,6 +97,11 @@ pub struct TagGuiApp {
     thumbnail_requests: Arc<Mutex<VecDeque<(usize, PathBuf)>>>,
     // Viewer transform.
     pub zoom: f32,
+    /// View menu: side panels can be hidden to give the viewer more room.
+    pub show_presets: bool,
+    pub show_tags: bool,
+    pub show_captioner: bool,
+    pub show_dataset: bool,
     pub pan: egui::Vec2,
     // Captioning run state.
     pub backend: CaptionBackend,
@@ -227,6 +232,10 @@ impl TagGuiApp {
             viewer_requests: Arc::new(Mutex::new(VecDeque::new())),
             thumbnail_requests: Arc::new(Mutex::new(VecDeque::new())),
             zoom: 1.0,
+            show_presets: true,
+            show_tags: true,
+            show_captioner: true,
+            show_dataset: true,
             pan: egui::Vec2::ZERO,
             backend: CaptionBackend::RemoteApi,
             api_base_url: String::from("http://127.0.0.1:8000/v1"),
@@ -1383,14 +1392,22 @@ impl eframe::App for TagGuiApp {
         let mut extras = std::mem::take(&mut self.extras);
         super::extras::saved_filters_ui(ctx, self, &mut extras);
         self.extras = extras;
-        super::presets::presets_panel(ctx, self);
+        if self.show_presets {
+            super::presets::presets_panel(ctx, self);
+        }
         super::panels::image_list(ctx, self);
-        super::panels::tag_editor(ctx, self);
-        super::panels::captioner(ctx, self);
+        if self.show_tags {
+            super::panels::tag_editor(ctx, self);
+        }
+        if self.show_captioner {
+            super::panels::captioner(ctx, self);
+        }
         // The extras panel owns the bottom slot; it borrows the app's
         // extras state separately from the app borrow itself.
         let mut extras = std::mem::take(&mut self.extras);
-        super::extras::extras_panel(ctx, self, &mut extras);
+        if self.show_dataset {
+            super::extras::extras_panel(ctx, self, &mut extras);
+        }
         self.extras = extras;
         // The central panel must come after every side/bottom panel so it
         // sizes itself to the space that is actually left over.

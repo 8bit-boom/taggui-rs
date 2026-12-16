@@ -199,7 +199,7 @@ pub fn extras_panel(
         .resizable(true)
         .show(ctx, |ui| {
             let stats = stats::compute(&app.images, 8);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.heading("Dataset");
                 ui.label(format!(
                     "{} images - {} tagged, {} untagged - {} tags total \
@@ -225,104 +225,115 @@ pub fn extras_panel(
             });
             ui.separator();
             let stats_clone = stats.clone();
-            ui.columns(3, |columns| {
-                let stats = &stats_clone;
-                // Column 0: statistics summary + top tags.
-                columns[0].vertical(|ui| {
-                    detailed_stats_ui(ui, app, extras);
-                    ui.strong("Tag frequency (top)");
-                    for (tag, count) in &stats.top_tags {
-                        ui.horizontal(|ui| {
-                            if ui
-                                .selectable_label(false, format!("{tag} ({count})"))
-                                .clicked()
-                            {
-                                app.filter_text = format!("tag:\"{tag}\"");
-                                app.apply_filter();
+            // Narrow panels stack the three sections instead of clipping them.
+            let wide = ui.available_width() >= 760.0;
+            let column = |index: usize| if wide { index } else { 0 };
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.columns(if wide { 3 } else { 1 }, |columns| {
+                        let stats = &stats_clone;
+                        // Column 0: statistics summary + top tags.
+                        columns[column(0)].vertical(|ui| {
+                            detailed_stats_ui(ui, app, extras);
+                            ui.strong("Tag frequency (top)");
+                            for (tag, count) in &stats.top_tags {
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .selectable_label(false, format!("{tag} ({count})"))
+                                        .clicked()
+                                    {
+                                        app.filter_text = format!("tag:\"{tag}\"");
+                                        app.apply_filter();
+                                    }
+                                });
                             }
                         });
-                    }
-                });
-                // Column 1: all-tags rename/delete.
-                columns[1].vertical(|ui| {
-                    ui.strong("All tags");
-                    egui::Grid::new("all_tags_grid").show(ui, |ui| {
-                        ui.label("Rename");
-                        ui.add(egui::TextEdit::singleline(&mut extras.rename_old));
-                        ui.label("to");
-                        ui.add(egui::TextEdit::singleline(&mut extras.rename_new));
-                        if ui.button("Apply").clicked() && !extras.rename_old.trim().is_empty() {
-                            rename_everywhere(app, &extras.rename_old, &extras.rename_new);
-                        }
-                        ui.end_row();
-                        ui.label("Delete");
-                        ui.add(egui::TextEdit::singleline(&mut extras.delete_tags));
-                        if ui.button("Delete everywhere").clicked()
-                            && !extras.delete_tags.trim().is_empty()
-                        {
-                            delete_everywhere(app, &extras.delete_tags);
-                        }
-                        ui.end_row();
-                    });
-                    ui.strong("Batch reorder (visible images)");
-                    ui.horizontal(|ui| {
-                        if ui.button("Sort A-Z (keep first)").clicked() {
-                            reorder_visible(app, false);
-                        }
-                        if ui.button("Reverse (keep first)").clicked() {
-                            reorder_visible(app, true);
-                        }
-                    });
-                });
-                // Column 2: find & replace + export + presets.
-                columns[2].vertical(|ui| {
-                    ui.strong("Find and replace (visible images)");
-                    egui::Grid::new("find_replace_grid").show(ui, |ui| {
-                        ui.label("Find");
-                        ui.add(egui::TextEdit::singleline(&mut extras.find_text));
-                        ui.label("Replace with");
-                        ui.add(egui::TextEdit::singleline(&mut extras.replace_text));
-                        ui.end_row();
-                        ui.checkbox(&mut extras.find_whole_tags, "Whole tags only");
-                        ui.checkbox(&mut extras.find_use_regex, "Use regex");
-                        if ui.button("Replace").clicked() && !extras.find_text.trim().is_empty() {
-                            find_replace_visible(app, extras);
-                        }
-                        ui.end_row();
-                    });
-                    ui.strong("Export");
-                    ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt("export_scope")
-                            .selected_text(EXPORT_SCOPES[extras.export_scope])
-                            .show_ui(ui, |ui| {
-                                for (i, name) in EXPORT_SCOPES.iter().enumerate() {
-                                    ui.selectable_value(&mut extras.export_scope, i, *name);
+                        // Column 1: all-tags rename/delete.
+                        columns[column(1)].vertical(|ui| {
+                            ui.strong("All tags");
+                            egui::Grid::new("all_tags_grid").show(ui, |ui| {
+                                ui.label("Rename");
+                                ui.add(egui::TextEdit::singleline(&mut extras.rename_old));
+                                ui.label("to");
+                                ui.add(egui::TextEdit::singleline(&mut extras.rename_new));
+                                if ui.button("Apply").clicked()
+                                    && !extras.rename_old.trim().is_empty()
+                                {
+                                    rename_everywhere(app, &extras.rename_old, &extras.rename_new);
+                                }
+                                ui.end_row();
+                                ui.label("Delete");
+                                ui.add(egui::TextEdit::singleline(&mut extras.delete_tags));
+                                if ui.button("Delete everywhere").clicked()
+                                    && !extras.delete_tags.trim().is_empty()
+                                {
+                                    delete_everywhere(app, &extras.delete_tags);
+                                }
+                                ui.end_row();
+                            });
+                            ui.strong("Batch reorder (visible images)");
+                            ui.horizontal(|ui| {
+                                if ui.button("Sort A-Z (keep first)").clicked() {
+                                    reorder_visible(app, false);
+                                }
+                                if ui.button("Reverse (keep first)").clicked() {
+                                    reorder_visible(app, true);
                                 }
                             });
-                        egui::ComboBox::from_id_salt("export_format")
-                            .selected_text(ExportFormat::ALL[extras.export_format].label())
-                            .show_ui(ui, |ui| {
-                                for (i, format) in ExportFormat::ALL.iter().enumerate() {
-                                    ui.selectable_value(
-                                        &mut extras.export_format,
-                                        i,
-                                        format.label(),
+                        });
+                        // Column 2: find & replace + export + presets.
+                        columns[column(2)].vertical(|ui| {
+                            ui.strong("Find and replace (visible images)");
+                            egui::Grid::new("find_replace_grid").show(ui, |ui| {
+                                ui.label("Find");
+                                ui.add(egui::TextEdit::singleline(&mut extras.find_text));
+                                ui.label("Replace with");
+                                ui.add(egui::TextEdit::singleline(&mut extras.replace_text));
+                                ui.end_row();
+                                ui.checkbox(&mut extras.find_whole_tags, "Whole tags only");
+                                ui.checkbox(&mut extras.find_use_regex, "Use regex");
+                                if ui.button("Replace").clicked()
+                                    && !extras.find_text.trim().is_empty()
+                                {
+                                    find_replace_visible(app, extras);
+                                }
+                                ui.end_row();
+                            });
+                            ui.strong("Export");
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt("export_scope")
+                                    .selected_text(EXPORT_SCOPES[extras.export_scope])
+                                    .show_ui(ui, |ui| {
+                                        for (i, name) in EXPORT_SCOPES.iter().enumerate() {
+                                            ui.selectable_value(&mut extras.export_scope, i, *name);
+                                        }
+                                    });
+                                egui::ComboBox::from_id_salt("export_format")
+                                    .selected_text(ExportFormat::ALL[extras.export_format].label())
+                                    .show_ui(ui, |ui| {
+                                        for (i, format) in ExportFormat::ALL.iter().enumerate() {
+                                            ui.selectable_value(
+                                                &mut extras.export_format,
+                                                i,
+                                                format.label(),
+                                            );
+                                        }
+                                    });
+                                if ui.button("Export...").clicked() {
+                                    extras.export_message = run_export(
+                                        app,
+                                        extras.export_scope,
+                                        ExportFormat::ALL[extras.export_format],
                                     );
                                 }
                             });
-                        if ui.button("Export...").clicked() {
-                            extras.export_message = run_export(
-                                app,
-                                extras.export_scope,
-                                ExportFormat::ALL[extras.export_format],
-                            );
-                        }
+                            if !extras.export_message.is_empty() {
+                                ui.label(&extras.export_message);
+                            }
+                        });
                     });
-                    if !extras.export_message.is_empty() {
-                        ui.label(&extras.export_message);
-                    }
                 });
-            });
         });
 }
 

@@ -25,6 +25,12 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
                     }
                 });
             });
+            ui.menu_button("View", |ui| {
+                ui.checkbox(&mut app.show_presets, "Tag presets");
+                ui.checkbox(&mut app.show_tags, "Tag editor");
+                ui.checkbox(&mut app.show_captioner, "Auto-captioner");
+                ui.checkbox(&mut app.show_dataset, "Dataset statistics");
+            });
             if ui.button("Settings...").clicked() {
                 app.settings_open = true;
             }
