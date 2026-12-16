@@ -126,16 +126,108 @@ fn cstring(path: &Path) -> Result<CString, String> {
         .map_err(|_| format!("path contains an interior NUL: {}", path.display()))
 }
 
-/// Build the chat-formatted prompt with the media marker. Qwen-VL-family
-/// chat template (im_start/im_end); `parse_special = true` in mtmd makes
-/// the tokenizer understand the special tokens.
-fn build_prompt(prompt: &str, with_vision: bool) -> String {
-    let marker = if with_vision {
-        format!("{MEDIA_MARKER}\n")
-    } else {
-        String::new()
+/// Wrap a user message with the model's own chat template (read from the
+/// GGUF metadata), so Llama-3 / ChatML / Gemma ... models each get their
+/// right special tokens. Falls back to ChatML when the model has none or
+/// llama.cpp does not recognise it.
+///
+/// # Safety
+/// `model` must be a valid loaded model.
+unsafe fn format_chat(model: *const sys::llama_model, user_text: &str) -> String {
+    let fallback = || format!("<|im_start|>user\n{user_text}<|im_end|>\n<|im_start|>assistant\n");
+    let template = sys::llama_model_chat_template(model, std::ptr::null());
+    if template.is_null() {
+        return fallback();
+    }
+    let (Ok(role), Ok(content)) = (CString::new("user"), CString::new(user_text)) else {
+        return fallback();
     };
-    format!("<|im_start|>user\n{marker}{prompt}<|im_end|>\n<|im_start|>assistant\n")
+    let message = sys::llama_chat_message {
+        role: role.as_ptr(),
+        content: content.as_ptr(),
+    };
+    let mut buffer = vec![0u8; user_text.len() * 2 + 1024];
+    let mut written = sys::llama_chat_apply_template(
+        template,
+        &message,
+        1,
+        true,
+        buffer.as_mut_ptr().cast(),
+        buffer.len() as i32,
+    );
+    if written > buffer.len() as i32 {
+        buffer.resize(written as usize, 0);
+        written = sys::llama_chat_apply_template(
+            template,
+            &message,
+            1,
+            true,
+            buffer.as_mut_ptr().cast(),
+            buffer.len() as i32,
+        );
+    }
+    if written <= 0 {
+        tracing::warn!("chat template not recognised by llama.cpp; using ChatML");
+        return fallback();
+    }
+    buffer.truncate(written as usize);
+    String::from_utf8_lossy(&buffer).into_owned()
+}
+
+/// Decode one token to its text bytes (byte-level BPE `Ġ`/`Ċ` markers
+/// become real spaces/newlines; special tokens render as nothing).
+///
+/// # Safety
+/// `vocab` must be valid.
+unsafe fn token_bytes(vocab: *const sys::llama_vocab, token: sys::llama_token) -> Vec<u8> {
+    let mut buffer = vec![0u8; 64];
+    let mut length =
+        sys::llama_token_to_piece(vocab, token, buffer.as_mut_ptr().cast(), 64, 0, false);
+    if length < 0 {
+        buffer = vec![0u8; (-length) as usize];
+        length = sys::llama_token_to_piece(
+            vocab,
+            token,
+            buffer.as_mut_ptr().cast(),
+            buffer.len() as i32,
+            0,
+            false,
+        );
+    }
+    buffer.truncate(length.max(0) as usize);
+    buffer
+}
+
+/// Accumulates token bytes and releases only complete UTF-8 text, since a
+/// multi-byte character can be split across tokens.
+#[derive(Default)]
+struct Utf8Stream {
+    pending: Vec<u8>,
+}
+
+impl Utf8Stream {
+    fn push(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        match std::str::from_utf8(&self.pending) {
+            Ok(text) => {
+                let text = text.to_owned();
+                self.pending.clear();
+                text
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                let mut text = String::from_utf8_lossy(&self.pending[..valid]).into_owned();
+                if error.error_len().is_some() {
+                    // Genuinely invalid bytes, not just a truncated tail.
+                    text.push('\u{FFFD}');
+                    self.pending.drain(..valid + error.error_len().unwrap_or(1));
+                } else {
+                    self.pending.drain(..valid);
+                }
+                text
+            }
+        }
+    }
 }
 
 /// Decode an image into opaque-composited RGB8 bytes.
@@ -246,6 +338,7 @@ impl VisibleLengthState {
 #[allow(clippy::needless_range_loop)]
 #[allow(clippy::too_many_arguments)]
 unsafe fn caption_single(
+    model: *const sys::llama_model,
     vocab: *const sys::llama_vocab,
     lctx: *mut sys::llama_context,
     mtmd: *mut sys::mtmd_context,
@@ -255,13 +348,21 @@ unsafe fn caption_single(
     cancel: &AtomicBool,
     n_batch: c_int,
 ) -> Result<String, LocalError> {
+    // Every image is an independent conversation: drop the previous image's
+    // KV cache or positions collide and llama_decode fails (code -1).
+    sys::llama_memory_clear(sys::llama_get_memory(lctx), true);
     let (width, height, rgb) = load_rgb(image_path)?;
     let bitmap = sys::mtmd_bitmap_init(width, height, rgb.as_ptr().cast());
     if bitmap.is_null() {
         return Err(LocalError::EmptyImage);
     }
     let result = (|| {
-        let full_prompt = build_prompt(prompt, !mtmd.is_null());
+        let user_text = if mtmd.is_null() {
+            prompt.to_owned()
+        } else {
+            format!("{MEDIA_MARKER}\n{prompt}")
+        };
+        let full_prompt = format_chat(model, &user_text);
         let prompt_c = CString::new(full_prompt).map_err(|_| LocalError::Tokenize(0))?;
         let text_len = prompt_c.as_bytes().len();
 
@@ -274,7 +375,7 @@ unsafe fn caption_single(
                 text_len as c_int,
                 std::ptr::null_mut(),
                 0,
-                false,
+                true,
                 true,
             );
             // With a null buffer llama_tokenize returns the NEGATIVE of the
@@ -287,7 +388,7 @@ unsafe fn caption_single(
                 text_len as c_int,
                 tokens.as_mut_ptr(),
                 tokens.len() as c_int,
-                false,
+                true,
                 true,
             );
             #[allow(unused_mut)]
@@ -307,7 +408,7 @@ unsafe fn caption_single(
             let input_text = sys::mtmd_input_text {
                 text: prompt_c.as_ptr(),
                 text_len,
-                add_special: false,
+                add_special: true,
                 parse_special: true,
             };
             // `mtmd_tokenize` fills a chunk list the caller must allocate
@@ -368,6 +469,7 @@ unsafe fn caption_single(
         }
 
         let mut output = String::new();
+        let mut utf8 = Utf8Stream::default();
         let mut generated: u32 = 0;
         // Python VisibleCaptionLengthState + SuppressEosUntilVisibleMinLength
         // + VisibleCaptionMaxLengthCriteria, applied to the decoded token
@@ -394,14 +496,7 @@ unsafe fn caption_single(
                 break;
             }
             sys::llama_sampler_accept(sampler, token);
-            let piece = sys::llama_vocab_get_text(vocab, token);
-            let text = if piece.is_null() {
-                String::new()
-            } else {
-                std::ffi::CStr::from_ptr(piece)
-                    .to_string_lossy()
-                    .into_owned()
-            };
+            let text = utf8.push(&token_bytes(vocab, token));
             output.push_str(&text);
             visible_state.feed(&text, generated);
             generated += 1;
@@ -528,6 +623,7 @@ pub fn run_local_captioning(
             tracing::debug!(image = %image_path.display(), "local captioning: image start");
             let started = std::time::Instant::now();
             let (caption, error) = match caption_single(
+                model,
                 vocab,
                 lctx,
                 mtmd,
@@ -596,7 +692,7 @@ pub fn chat_local(
             ));
         }
         let result = (|| {
-            let full_prompt = build_prompt(prompt, false);
+            let full_prompt = format_chat(model, prompt);
             let prompt_c = CString::new(full_prompt).map_err(|_| LocalError::Tokenize(0))?;
             let text_len = prompt_c.as_bytes().len();
             let needed = sys::llama_tokenize(
@@ -605,7 +701,7 @@ pub fn chat_local(
                 text_len as c_int,
                 std::ptr::null_mut(),
                 0,
-                false,
+                true,
                 true,
             );
             // With a null buffer llama_tokenize returns the NEGATIVE of the
@@ -618,7 +714,7 @@ pub fn chat_local(
                 text_len as c_int,
                 tokens.as_mut_ptr(),
                 tokens.len() as c_int,
-                false,
+                true,
                 true,
             );
             if written < 0 {
@@ -639,16 +735,14 @@ pub fn chat_local(
             let sampler = sys::llama_sampler_chain_init(chain_params);
             sys::llama_sampler_chain_add(sampler, sys::llama_sampler_init_greedy());
             let mut output = String::new();
+            let mut utf8 = Utf8Stream::default();
             for _ in 0..max_tokens {
                 let mut token = sys::llama_sampler_sample(sampler, lctx, -1);
                 if sys::llama_vocab_is_eog(vocab, token) {
                     break;
                 }
                 sys::llama_sampler_accept(sampler, token);
-                let piece = sys::llama_vocab_get_text(vocab, token);
-                if !piece.is_null() {
-                    output.push_str(&std::ffi::CStr::from_ptr(piece).to_string_lossy());
-                }
+                output.push_str(&utf8.push(&token_bytes(vocab, token)));
                 let batch = sys::llama_batch_get_one(&mut token, 1);
                 if sys::llama_decode(lctx, batch) != 0 {
                     break;
@@ -786,5 +880,25 @@ mod visible_length_tests {
         // visible at 0 and the loop stops at max_tokens + budget.
         let state = VisibleLengthState::new(2, false);
         assert_eq!(state.budget, 2 + THINKING_TOKEN_BUDGET);
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::Utf8Stream;
+
+    #[test]
+    fn multibyte_character_split_across_tokens_is_held_back() {
+        let bytes = "é猫".as_bytes(); // 2-byte + 3-byte characters
+        let mut stream = Utf8Stream::default();
+        assert_eq!(stream.push(&bytes[..1]), ""); // half of é
+        assert_eq!(stream.push(&bytes[1..3]), "é"); // rest of é + start of 猫
+        assert_eq!(stream.push(&bytes[3..]), "猫");
+    }
+
+    #[test]
+    fn plain_text_passes_straight_through() {
+        let mut stream = Utf8Stream::default();
+        assert_eq!(stream.push(b" a girl"), " a girl");
     }
 }
