@@ -230,6 +230,27 @@ impl Utf8Stream {
     }
 }
 
+/// Tidy a generated caption for use as a tag: drop trailing markdown
+/// "notes" sections some models append (`**Tags:** ...`, `[](end)`, `---`)
+/// and collapse all whitespace/newlines to single spaces, since a tag must
+/// stay on one line of the sidecar file.
+fn clean_caption(text: &str) -> String {
+    let mut kept = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let is_extra =
+            trimmed.starts_with("**") || trimmed.starts_with("[](") || trimmed.starts_with("---");
+        if is_extra && !kept.is_empty() {
+            break;
+        }
+        kept.push(line);
+    }
+    kept.join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Decode an image into opaque-composited RGB8 bytes.
 fn load_rgb(image_path: &Path) -> Result<(u32, u32, Vec<u8>), LocalError> {
     let decoded = tg_core::imageio::open_image(image_path).map_err(|source| LocalError::Image {
@@ -511,7 +532,7 @@ unsafe fn caption_single(
             let _ = n_past;
         }
         sys::llama_sampler_free(sampler);
-        Ok(strip_think_block(&output))
+        Ok(clean_caption(&strip_think_block(&output)))
     })();
     sys::mtmd_bitmap_free(bitmap);
     result
@@ -880,6 +901,33 @@ mod visible_length_tests {
         // visible at 0 and the loop stops at max_tokens + budget.
         let state = VisibleLengthState::new(2, false);
         assert_eq!(state.budget, 2 + THINKING_TOKEN_BUDGET);
+    }
+}
+
+#[cfg(test)]
+mod clean_tests {
+    use super::clean_caption;
+
+    #[test]
+    fn drops_trailing_notes_and_flattens_newlines() {
+        let raw = "A rifle on red cloth.\n \n  The light is even.  \n\n**Tags:** a b c\n**Additional Notes:** x\n[](end)";
+        assert_eq!(
+            clean_caption(raw),
+            "A rifle on red cloth. The light is even."
+        );
+    }
+
+    #[test]
+    fn plain_caption_is_unchanged() {
+        assert_eq!(clean_caption("One sentence."), "One sentence.");
+    }
+
+    #[test]
+    fn leading_bold_text_is_kept() {
+        assert_eq!(
+            clean_caption("**Bold** start\nthen text"),
+            "**Bold** start then text"
+        );
     }
 }
 
