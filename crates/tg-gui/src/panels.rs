@@ -14,6 +14,17 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
                     app.open_folder(folder);
                 }
             }
+            let recent = app.settings.recent_folders.clone();
+            ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                ui.menu_button("Recent", |ui| {
+                    for folder in &recent {
+                        if ui.button(folder).clicked() {
+                            app.open_folder(std::path::PathBuf::from(folder));
+                            ui.close();
+                        }
+                    }
+                });
+            });
             if ui.button("Settings...").clicked() {
                 app.settings_open = true;
             }
@@ -59,6 +70,7 @@ pub fn image_list(ctx: &egui::Context, app: &mut TagGuiApp) {
     egui::SidePanel::left("image_list")
         .resizable(true)
         .default_width(if app.grid_view { 420.0 } else { 230.0 })
+        .min_width(150.0)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut app.grid_view, false, "List");
@@ -216,7 +228,8 @@ pub fn viewer(ctx: &egui::Context, app: &mut TagGuiApp) {
 pub fn tag_editor(ctx: &egui::Context, app: &mut TagGuiApp) {
     egui::SidePanel::right("tag_editor")
         .resizable(true)
-        .default_width(340.0)
+        .default_width(300.0)
+        .min_width(220.0)
         .show(ctx, |ui| {
             ui.heading("Tags");
             if app.selected.is_none() {
@@ -272,7 +285,8 @@ pub fn tag_editor(ctx: &egui::Context, app: &mut TagGuiApp) {
 pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
     egui::SidePanel::right("auto_captioner")
         .resizable(true)
-        .default_width(340.0)
+        .default_width(320.0)
+        .min_width(260.0)
         .show(ctx, |ui| {
             ui.heading("Auto-Captioner");
             crate::presets::profiles_row(ui, app);
@@ -703,7 +717,16 @@ fn run_controls(ui: &mut egui::Ui, app: &mut TagGuiApp) {
                     }
                 })
                 .unwrap_or(0.0);
-            ui.label(format!("{done} / {total} - ETA {eta:.0} s"));
+            let fraction = if total > 0 {
+                done as f32 / total as f32
+            } else {
+                0.0
+            };
+            ui.add(
+                egui::ProgressBar::new(fraction)
+                    .desired_width(180.0)
+                    .text(format!("{done} / {total} - ETA {eta:.0} s")),
+            );
         }
     });
 }
@@ -834,15 +857,31 @@ fn model_manager(ui: &mut egui::Ui, app: &mut TagGuiApp) {
 /// Bottom panel: the captioning log (the Python app's console dock).
 pub fn log_panel(ctx: &egui::Context, app: &mut TagGuiApp) {
     egui::TopBottomPanel::bottom("log")
-        .default_height(120.0)
+        .default_height(110.0)
+        .min_height(60.0)
         .resizable(true)
         .show(ctx, |ui| {
-            ui.heading("Console");
+            ui.horizontal(|ui| {
+                ui.heading("Console");
+                if ui.small_button("Clear").clicked() {
+                    app.log.clear();
+                }
+                if ui.small_button("Copy").clicked() {
+                    ui.ctx()
+                        .copy_text(app.log.iter().cloned().collect::<Vec<_>>().join("\n"));
+                }
+            });
             egui::ScrollArea::vertical()
                 .stick_to_bottom(true)
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for line in &app.log {
-                        ui.label(line);
+                        let lower = line.to_lowercase();
+                        if lower.contains("failed") || lower.contains("error") {
+                            ui.colored_label(Color32::from_rgb(240, 110, 110), line);
+                        } else {
+                            ui.label(line);
+                        }
                     }
                 });
         });

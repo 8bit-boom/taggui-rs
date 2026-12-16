@@ -38,7 +38,8 @@ pub fn presets_panel(ctx: &egui::Context, app: &mut crate::app::TagGuiApp) {
     let mut state = std::mem::take(&mut app.presets);
     egui::SidePanel::left("tag_presets")
         .resizable(true)
-        .default_width(190.0)
+        .min_width(110.0)
+        .default_width(150.0)
         .show(ctx, |ui| {
             ui.heading("Tag Presets");
 

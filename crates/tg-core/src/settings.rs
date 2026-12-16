@@ -45,6 +45,8 @@ pub struct Settings {
     /// Hugging Face repo ids the user added to the model list (Python's
     /// `user_models`), shown in the model picker next to the built-ins.
     pub user_models: Vec<String>,
+    /// Most-recently opened image folders, newest first (the "Recent" menu).
+    pub recent_folders: Vec<String>,
     /// Sampling knobs for caption generation (Python's advanced-captioning
     /// settings; the remote/local backends pass them straight through).
     pub top_k: u32,
@@ -160,6 +162,7 @@ impl Default for Settings {
             vllm: Default::default(),
             models_directory_path: String::new(),
             user_models: Vec::new(),
+            recent_folders: Vec::new(),
             top_k: 50,
             top_p: 1.0,
             repetition_penalty: 1.0,

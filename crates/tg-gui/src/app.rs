@@ -382,6 +382,13 @@ impl TagGuiApp {
                 self.redo_stack.clear();
                 self.apply_filter();
                 self.log(format!("Opened {} images in {}", count, folder.display()));
+                let entry = folder.display().to_string();
+                self.settings.recent_folders.retain(|f| f != &entry);
+                self.settings.recent_folders.insert(0, entry);
+                self.settings.recent_folders.truncate(10);
+                let _ = self
+                    .settings
+                    .save(&tg_core::settings::default_config_path());
                 // Queue thumbnails for decoding, oldest selections first.
                 let requests: Vec<(usize, PathBuf)> = (0..self.images.len())
                     .map(|index| (index, self.images[index].path.clone()))
@@ -1351,6 +1358,20 @@ impl eframe::App for TagGuiApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         super::panels::top_bar(ctx, self);
+        // Drop a folder (or a file inside it) onto the window to open it.
+        let dropped = ctx.input(|input| input.raw.dropped_files.clone());
+        if let Some(path) = dropped.iter().filter_map(|file| file.path.clone()).next() {
+            let folder = if path.is_dir() {
+                Some(path)
+            } else {
+                path.parent().map(|parent| parent.to_path_buf())
+            };
+            if let Some(folder) = folder {
+                self.open_folder(folder);
+            }
+        }
+        // The console spans the full window width, below everything else.
+        super::panels::log_panel(ctx, self);
         let mut extras = std::mem::take(&mut self.extras);
         super::extras::saved_filters_ui(ctx, self, &mut extras);
         self.extras = extras;
@@ -1359,7 +1380,6 @@ impl eframe::App for TagGuiApp {
         super::panels::viewer(ctx, self);
         super::panels::tag_editor(ctx, self);
         super::panels::captioner(ctx, self);
-        super::panels::log_panel(ctx, self);
         // The extras panel owns the bottom slot; it borrows the app's
         // extras state separately from the app borrow itself.
         let mut extras = std::mem::take(&mut self.extras);

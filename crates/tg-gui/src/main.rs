@@ -71,6 +71,14 @@ fn main() -> Result<(), eframe::Error> {
                     logging::log_dir().display()
                 ));
             }
+            // `tag-gui <folder>` opens that folder straight away.
+            if let Some(folder) = std::env::args_os()
+                .skip(1)
+                .map(std::path::PathBuf::from)
+                .find(|path| path.is_dir())
+            {
+                app.open_folder(folder);
+            }
             Ok(Box::new(app))
         }),
     );
