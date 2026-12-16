@@ -27,6 +27,9 @@ fn main() {}
 
 #[cfg(not(test))]
 fn main() -> Result<(), eframe::Error> {
+    if let Some(code) = crashlog::supervise() {
+        std::process::exit(code);
+    }
     logging::init();
     crashlog::install();
     let previous_crashed = logging::mark_session_start();

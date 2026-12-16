@@ -56,6 +56,16 @@ pub fn parse_tags_csv(csv_path: &Path) -> Result<CategoryIndices, WdTaggerError>
             path: csv_path.to_path_buf(),
             source: std::io::Error::other(source.to_string()),
         })?;
+    // Real SmilingWolf files are `tag_id,name,category,count`; older/minimal
+    // ones are `name,category,count`. Find the columns by header name.
+    let headers = reader.headers().cloned().unwrap_or_default();
+    let find = |wanted: &str| {
+        headers
+            .iter()
+            .position(|h| h.trim().eq_ignore_ascii_case(wanted))
+    };
+    let name_col = find("name").unwrap_or(0);
+    let category_col = find("category").unwrap_or(name_col + 1);
     let mut tags = Vec::new();
     let mut rating = Vec::new();
     let mut general = Vec::new();
@@ -65,13 +75,18 @@ pub fn parse_tags_csv(csv_path: &Path) -> Result<CategoryIndices, WdTaggerError>
             path: csv_path.to_path_buf(),
             source: std::io::Error::other(source.to_string()),
         })?;
-        let tag = record.get(0).unwrap_or_default().to_string();
+        let tag = record.get(name_col).unwrap_or_default().to_string();
         let tag = if KAOMOJIS.contains(&tag.as_str()) {
             tag
         } else {
             tag.replace('_', " ")
         };
-        let category: i32 = record.get(1).unwrap_or_default().parse().unwrap_or(-1);
+        let category: i32 = record
+            .get(category_col)
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .unwrap_or(-1);
         match category {
             9 => rating.push(index),
             0 => general.push(index),
@@ -270,6 +285,20 @@ impl WdTagger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csv_parsing_with_tag_id_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("selected_tags.csv");
+        std::fs::write(
+            &path,
+            "tag_id,name,category,count\n9999999,general,9,1\n470575,1girl,0,9\n4,hatsune_miku,4,5\n",
+        )
+        .unwrap();
+        let (tags, rating, general, character) = parse_tags_csv(&path).unwrap();
+        assert_eq!(tags, ["general", "1girl", "hatsune miku"]);
+        assert_eq!((rating, general, character), (vec![0], vec![1], vec![2]));
+    }
 
     #[test]
     fn csv_parsing_underscore_replacement_and_categories() {

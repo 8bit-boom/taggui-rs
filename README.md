@@ -142,6 +142,10 @@ handlers that write `crash.log` in the same folder (on Windows, with the
 faulting DLL). Log lines are written synchronously so the last line before a
 crash is kept, llama.cpp / ggml output is captured into the log, and if the
 previous session did not exit cleanly the Console says so on next start.
+The app also runs itself under a tiny supervisor process: if it dies in a way
+no handler can catch (stack overflow, fast-fail, killed), the supervisor
+appends the exit code and the last log lines to `crash.log`. Set
+`TAGGUI_NO_SUPERVISOR=1` to disable this.
 When reporting a crash, attach the newest `taggui.*.log` and `crash.log`.
 
 Verbosity is controlled with `TAGGUI_LOG` (or `RUST_LOG`), e.g.

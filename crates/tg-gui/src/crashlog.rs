@@ -182,3 +182,108 @@ mod windows {
         }
     }
 }
+
+/// Crash supervisor. Some crashes (stack overflow, `__fastfail`, a killed
+/// process, a driver taking the whole process down) bypass every in-process
+/// handler, so the app relaunches itself as a child and, if the child dies
+/// abnormally, the parent writes the exit status plus the tail of the newest
+/// log into `crash.log`. Returns `Some(exit_code)` when this process was the
+/// supervisor and has finished; `None` when it should run the app itself.
+pub fn supervise() -> Option<i32> {
+    if std::env::var_os("TAGGUI_SUPERVISED").is_some()
+        || std::env::var_os("TAGGUI_NO_SUPERVISOR").is_some()
+    {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let mut child = match std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env("TAGGUI_SUPERVISED", "1")
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return None, // cannot relaunch: just run in-process
+    };
+    let status = child.wait().ok()?;
+    if status.success() {
+        return Some(0);
+    }
+    let description = describe_exit(&status);
+    let dir = crate::logging::log_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let tail = newest_log_tail(&dir, 40);
+    let report = format!(
+        "[{}] taggui-rs exited abnormally: {description}\n\
+         --- last log lines ---\n{tail}\n\n",
+        chrono_like_now()
+    );
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("crash.log"))
+    {
+        let _ = file.write_all(report.as_bytes());
+    }
+    eprintln!(
+        "{report}Crash details saved to {}",
+        dir.join("crash.log").display()
+    );
+    Some(status.code().unwrap_or(1))
+}
+
+fn describe_exit(status: &std::process::ExitStatus) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return format!("killed by signal {signal}");
+        }
+    }
+    match status.code() {
+        Some(code) => {
+            let hint = match code as u32 {
+                0xC000_0005 => {
+                    " (access violation - invalid memory access, often a GPU/driver/library crash)"
+                }
+                0xC000_00FD => " (stack overflow)",
+                0xC000_0409 => " (fast-fail / abort)",
+                0xC000_0374 => " (heap corruption)",
+                0xE06D_7363 => " (uncaught C++ exception)",
+                0xC000_013A => " (terminated with Ctrl+C)",
+                0xC000_0142 | 0xC000_0135 => " (a required DLL is missing or failed to load)",
+                1 => " (the app reported an error and exited)",
+                _ => "",
+            };
+            format!("exit code {code} (0x{:08X}){hint}", code as u32)
+        }
+        None => "terminated without an exit code".to_string(),
+    }
+}
+
+fn newest_log_tail(dir: &std::path::Path, lines: usize) -> String {
+    let newest = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with("taggui.") && name.ends_with(".log")
+        })
+        .max_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
+    let Some(entry) = newest else {
+        return "(no log file found)".into();
+    };
+    let text = std::fs::read(entry.path())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let all: Vec<&str> = text.lines().collect();
+    all[all.len().saturating_sub(lines)..].join("\n")
+}
+
+fn chrono_like_now() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("unix {seconds}")
+}
