@@ -107,9 +107,9 @@ pub enum LocalError {
     ContextLoad(String),
     #[error("failed to load the mmproj projector: {0}")]
     MmprojLoad(String),
-    #[error("tokenization failed: {0}")]
+    #[error("tokenization failed (code {0}; 1 = image/marker count mismatch, 2 = image preprocessing error)")]
     Tokenize(i32),
-    #[error("evaluation failed: {0}")]
+    #[error("evaluation failed (code {0}); usually the image + prompt did not fit the context or GPU memory ran out - see the log")]
     Eval(i32),
 }
 
@@ -466,7 +466,15 @@ pub fn run_local_captioning(
         tracing::info!("local captioning: model weights loaded");
         let vocab = sys::llama_model_get_vocab(model);
         let mut ctx_params = sys::llama_context_default_params();
-        ctx_params.n_ctx = config.n_ctx;
+        // A vision model turns each image into hundreds to thousands of
+        // tokens (dynamic-resolution models like Qwen3-VL), so the context
+        // must hold the image plus prompt plus caption.
+        let n_ctx = if config.mmproj_path.is_some() {
+            config.n_ctx.max(8192)
+        } else {
+            config.n_ctx
+        };
+        ctx_params.n_ctx = n_ctx;
         ctx_params.n_batch = 512;
         ctx_params.n_ubatch = 512;
         // Flash attention: llama.cpp's built-in FA CUDA kernels are the
@@ -488,7 +496,7 @@ pub fn run_local_captioning(
                     .to_string(),
             );
         }
-        tracing::info!(n_ctx = config.n_ctx, "local captioning: context created");
+        tracing::info!(n_ctx, "local captioning: context created");
         let mut mtmd: *mut sys::mtmd_context = std::ptr::null_mut();
         if let Some(mmproj_path) = &config.mmproj_path {
             tracing::info!(mmproj = %mmproj_path.display(), "local captioning: loading projector");
@@ -496,6 +504,10 @@ pub fn run_local_captioning(
                 let mut mtmd_params = sys::mtmd_context_params_default();
                 mtmd_params.print_timings = false;
                 mtmd_params.use_gpu = config.n_gpu_layers > 0;
+                // Bound the image token count (Qwen-VL recommends >= 1024
+                // for accuracy) so one big photo cannot overflow the context.
+                mtmd_params.image_min_tokens = 1024;
+                mtmd_params.image_max_tokens = 2048;
                 mtmd = sys::mtmd_init_from_file(mmproj_c.as_ptr(), model, mtmd_params);
             }
             if mtmd.is_null() {
