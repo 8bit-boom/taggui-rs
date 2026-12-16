@@ -86,7 +86,25 @@ pub fn spawn_caption_run(
                     mmproj = found.display().to_string();
                 }
             }
+            // A projector published in another repo (JoyCaption) that is not
+            // on disk yet: the worker thread downloads it before starting.
+            let mut projector_download: Option<(&'static str, &'static str, PathBuf)> = None;
             if mmproj.is_empty() || !Path::new(&mmproj).is_file() {
+                let model = Path::new(&model_path);
+                if let (Some((repo, file)), Some(root)) = (
+                    tg_caption::catalog::companion_projector(&model_path),
+                    model
+                        .parent()
+                        .and_then(|dir| dir.parent())
+                        .and_then(|dir| dir.parent()),
+                ) {
+                    let dir = tg_caption::catalog::repo_dir(root, repo);
+                    mmproj = dir.join(file).display().to_string();
+                    projector_download = Some((repo, file, dir));
+                }
+            }
+            if projector_download.is_none() && (mmproj.is_empty() || !Path::new(&mmproj).is_file())
+            {
                 return Err(format!(
                     "No image projector (mmproj) is set for {} - without it the model cannot \
                      see the images and would invent captions. Select the model again in the model list \
@@ -112,6 +130,25 @@ pub fn spawn_caption_run(
                 targets.iter().cloned().collect();
             let separator = options.tag_separator.to_owned();
             vec![std::thread::spawn(move || {
+                if let Some((repo, file, dir)) = projector_download {
+                    tracing::info!(repo, file, "downloading the model's image projector");
+                    let result =
+                        tg_caption::hf::download_file(repo, file, None, &dir, &mut |_, _| {});
+                    if let Err(error) = result {
+                        let message = format!(
+                            "Could not download the image projector {file} from {repo}: {error}"
+                        );
+                        for (index, _) in &targets {
+                            let _ = sender.send(CaptionResult {
+                                index: *index,
+                                caption: None,
+                                error: Some(message.clone()),
+                                elapsed_seconds: 0.0,
+                            });
+                        }
+                        return;
+                    }
+                }
                 local::run_local_captioning(
                     targets,
                     &config,
