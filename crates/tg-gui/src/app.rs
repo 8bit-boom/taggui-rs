@@ -636,14 +636,18 @@ impl TagGuiApp {
     /// Apply a generated caption to the selected image
     /// (`add_caption_to_tags` semantics) and persist.
     pub fn apply_caption(&mut self, index: usize, caption: &str) {
+        self.apply_caption_at(index, caption, self.caption_position);
+    }
+
+    /// Like `apply_caption` with an explicit caption position (chain steps
+    /// carry their own). `DoNotAdd` leaves the tags untouched.
+    pub fn apply_caption_at(&mut self, index: usize, caption: &str, position: CaptionPosition) {
+        if position == CaptionPosition::DoNotAdd {
+            return;
+        }
         let separator = self.settings.effective_tag_separator();
         self.push_undo();
-        let tags = add_caption_to_tags(
-            &self.images[index].tags,
-            caption,
-            self.caption_position,
-            &separator,
-        );
+        let tags = add_caption_to_tags(&self.images[index].tags, caption, position, &separator);
         match sidecar::write_tags(&self.images[index].path, &tags, &separator) {
             Ok(()) => {
                 self.images[index].tags = tags;

@@ -236,7 +236,15 @@ fn poll(app: &mut TagGuiApp) {
                     app.chain
                         .console
                         .push(format!("[Step {number}] {name}: {caption}"));
-                    app.apply_caption(result.index, &caption);
+                    // Each step applies its own caption position (e.g. step 1
+                    // "Overwrite all tags"), not the main panel's setting.
+                    let position = app
+                        .chain
+                        .steps
+                        .get(app.chain.step_index)
+                        .and_then(|step| CaptionPosition::from_str_opt(&step.caption_position))
+                        .unwrap_or(app.caption_position);
+                    app.apply_caption_at(result.index, &caption, position);
                 }
                 (None, Some(error)) => {
                     app.chain.step_failed += 1;
