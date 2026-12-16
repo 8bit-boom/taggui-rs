@@ -277,9 +277,9 @@ unsafe fn caption_single(
                 false,
                 true,
             );
-            if needed < 0 {
-                return Err(LocalError::Tokenize(needed));
-            }
+            // With a null buffer llama_tokenize returns the NEGATIVE of the
+            // token count it needs; that is the size query, not an error.
+            let needed = needed.checked_abs().unwrap_or(0);
             let mut tokens = vec![0 as sys::llama_token; needed as usize];
             let written = sys::llama_tokenize(
                 vocab,
@@ -505,6 +505,12 @@ pub fn run_local_captioning(
             }
         }
         let n_batch = ctx_params.n_batch as c_int;
+        if mtmd.is_null() {
+            tracing::warn!(
+                "local captioning: no mmproj (image projector) configured - this model will \
+                 see only the text prompt, not the images"
+            );
+        }
         tracing::info!("local captioning: ready, starting images");
         for (index, image_path) in jobs {
             tracing::debug!(image = %image_path.display(), "local captioning: image start");
@@ -590,9 +596,9 @@ pub fn chat_local(
                 false,
                 true,
             );
-            if needed < 0 {
-                return Err(LocalError::Tokenize(needed));
-            }
+            // With a null buffer llama_tokenize returns the NEGATIVE of the
+            // token count it needs; that is the size query, not an error.
+            let needed = needed.checked_abs().unwrap_or(0);
             let mut tokens = vec![0 as sys::llama_token; needed as usize];
             let written = sys::llama_tokenize(
                 vocab,
