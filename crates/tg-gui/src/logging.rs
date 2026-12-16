@@ -10,7 +10,28 @@
 use std::path::PathBuf;
 
 /// Where the log files live.
+///
+/// Preferably a `logs` folder next to the executable (easy to find and to
+/// send along with a bug report); if that cannot be created or written
+/// (e.g. installed under Program Files) the per-user config folder is used.
 pub fn log_dir() -> PathBuf {
+    #[cfg(not(test))]
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|parent| parent.join("logs")))
+    {
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let probe = dir.join(".write-test");
+            if std::fs::write(&probe, b"").is_ok() {
+                let _ = std::fs::remove_file(&probe);
+                return dir;
+            }
+        }
+    }
+    config_log_dir()
+}
+
+fn config_log_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("taggui-rs")
@@ -71,7 +92,7 @@ pub fn init() {
         .or_else(|_| EnvFilter::try_from_default_env())
         .unwrap_or_else(|_| {
             EnvFilter::new(
-                "info,wgpu=warn,naga=warn,winit=warn,eframe=warn,egui=warn,\
+                "info,ort=warn,wgpu=warn,naga=warn,winit=warn,eframe=warn,egui=warn,\
                  reqwest=warn,hyper=warn,hyper_util=warn,rustls=warn",
             )
         });
@@ -112,7 +133,7 @@ pub fn init() {
 mod tests {
     #[test]
     fn log_dir_is_under_the_app_config_folder() {
-        let dir = super::log_dir();
+        let dir = super::config_log_dir();
         assert!(dir.ends_with("taggui-rs/logs"), "{}", dir.display());
     }
 }

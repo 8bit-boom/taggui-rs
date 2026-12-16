@@ -310,10 +310,16 @@ unsafe fn caption_single(
                 add_special: false,
                 parse_special: true,
             };
-            let chunks: *mut sys::mtmd_input_chunks = std::ptr::null_mut();
+            // `mtmd_tokenize` fills a chunk list the caller must allocate
+            // first; passing null here was an access violation.
+            let chunks = sys::mtmd_input_chunks_init();
+            if chunks.is_null() {
+                return Err(LocalError::Tokenize(-1));
+            }
             let bitmaps = [bitmap as *const sys::mtmd_bitmap];
             let code = sys::mtmd_tokenize(mtmd, chunks, &input_text, bitmaps.as_ptr(), 1);
             if code != 0 {
+                sys::mtmd_input_chunks_free(chunks);
                 return Err(LocalError::Tokenize(code));
             }
             let mut new_n_past: sys::llama_pos = 0;
