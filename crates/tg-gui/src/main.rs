@@ -60,6 +60,10 @@ fn main() -> Result<(), eframe::Error> {
         options,
         Box::new(move |_creation_context| {
             let mut app = app::TagGuiApp::new(settings);
+            app.log(format!(
+                "Log files are in: {}  (toolbar > Open logs)",
+                logging::log_dir().display()
+            ));
             if previous_crashed {
                 app.log(format!(
                     "The previous session ended unexpectedly. Details (if any) are in {} - \

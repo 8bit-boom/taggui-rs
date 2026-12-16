@@ -20,6 +20,13 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
             if ui.button("Convert Images...").clicked() {
                 crate::convert::open(app);
             }
+            if ui
+                .button("Open logs")
+                .on_hover_text(crate::logging::log_dir().display().to_string())
+                .clicked()
+            {
+                crate::logging::open_log_dir();
+            }
             if ui.button("Compare Prompts...").clicked() {
                 crate::compare::open(app);
             }

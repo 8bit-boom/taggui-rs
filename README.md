@@ -129,7 +129,7 @@ GPL-3.0 - this is a port of GPL-3.0 TagGUI.
 
 The app writes structured logs to a daily rolling file (last 7 days kept):
 
-- Next to the program: `<folder of tag-gui.exe>\logs\taggui.<date>.log` (falls back to
+- In the project folder: `<taggui-rs>\logs\taggui.<date>.log` (or next to `tag-gui.exe` for an installed copy; falls back to
   `%APPDATA%\taggui-rs\logs` when that folder is not writable)
 - Fallback on Linux: `~/.config/taggui-rs/logs/`, macOS: `~/Library/Application Support/taggui-rs/logs/`
 

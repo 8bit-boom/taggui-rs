@@ -11,15 +11,20 @@ use std::path::PathBuf;
 
 /// Where the log files live.
 ///
-/// Preferably a `logs` folder next to the executable (easy to find and to
+/// Preferably a `logs` folder in the project folder (or next to the executable) (easy to find and to
 /// send along with a bug report); if that cannot be created or written
 /// (e.g. installed under Program Files) the per-user config folder is used.
 pub fn log_dir() -> PathBuf {
     #[cfg(not(test))]
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|parent| parent.join("logs")))
-    {
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| {
+        let exe_dir = exe.parent()?;
+        // Running from a source checkout (target/release/tag-gui.exe):
+        // use the project folder's `logs`, the obvious place to look.
+        let root = exe_dir
+            .ancestors()
+            .find(|dir| dir.join("Cargo.toml").is_file() && dir.join("crates").is_dir());
+        Some(root.unwrap_or(exe_dir).join("logs"))
+    }) {
         if std::fs::create_dir_all(&dir).is_ok() {
             let probe = dir.join(".write-test");
             if std::fs::write(&probe, b"").is_ok() {
