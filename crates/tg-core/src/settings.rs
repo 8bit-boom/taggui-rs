@@ -50,6 +50,8 @@ pub struct Settings {
     /// Main window size in points, restored on the next start.
     pub window_size: Option<[f32; 2]>,
     pub window_maximized: bool,
+    /// Open the most recent folder automatically at startup.
+    pub reopen_last_folder: bool,
     /// Colour theme: "system" (follow the OS), "dark" or "light".
     pub theme: String,
     /// View menu state (which side panels are shown).
@@ -175,6 +177,7 @@ impl Default for Settings {
             recent_folders: Vec::new(),
             window_size: None,
             window_maximized: false,
+            reopen_last_folder: true,
             theme: "system".to_owned(),
             show_presets: true,
             show_tags: true,

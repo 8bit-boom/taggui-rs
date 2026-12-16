@@ -80,6 +80,17 @@ fn main() -> Result<(), eframe::Error> {
                 .find(|path| path.is_dir())
             {
                 app.open_folder(folder);
+            } else if app.settings.reopen_last_folder {
+                // No folder given: pick up where the last session left off.
+                if let Some(last) = app
+                    .settings
+                    .recent_folders
+                    .first()
+                    .map(std::path::PathBuf::from)
+                    .filter(|path| path.is_dir())
+                {
+                    app.open_folder(last);
+                }
             }
             Ok(Box::new(app))
         }),

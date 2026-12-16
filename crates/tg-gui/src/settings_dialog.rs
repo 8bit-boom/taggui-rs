@@ -73,6 +73,9 @@ pub fn settings_window(ctx: &egui::Context, app: &mut TagGuiApp) {
                             ui.selectable_value(&mut settings.theme, "light".to_owned(), "Light");
                         });
                     ui.end_row();
+                    ui.label("Startup");
+                    ui.checkbox(&mut settings.reopen_last_folder, "Reopen the last folder");
+                    ui.end_row();
                     ui.label("UI scale (%)");
                     ui.add(egui::DragValue::new(&mut settings.ui_scale_percent).range(50..=300));
                     ui.end_row();
