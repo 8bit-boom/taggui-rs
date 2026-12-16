@@ -77,12 +77,20 @@ pub fn spawn_caption_run(
                         .to_string(),
                 );
             }
-            let mmproj = settings.local_mmproj_path.trim().to_owned();
+            let mut mmproj = settings.local_mmproj_path.trim().to_owned();
+            if mmproj.is_empty() || !Path::new(&mmproj).is_file() {
+                // Steps saved before the projector existed (or with a stale
+                // path): look next to the model / in its companion repo.
+                if let Some(found) = tg_caption::catalog::find_projector(Path::new(&model_path)) {
+                    tracing::info!(mmproj = %found.display(), "projector found automatically");
+                    mmproj = found.display().to_string();
+                }
+            }
             if mmproj.is_empty() || !Path::new(&mmproj).is_file() {
                 return Err(format!(
                     "No image projector (mmproj) is set for {} - without it the model cannot \
-                     see the images and would invent captions. Pick the model again in the \
-                     Model Manager (it downloads the projector too) or set the mmproj path.",
+                     see the images and would invent captions. Select the model again in the model list \
+                     (it downloads the projector too) or set the mmproj path.",
                     Path::new(&model_path)
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned())

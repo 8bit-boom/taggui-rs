@@ -43,6 +43,36 @@ pub fn companion_projector(repo: &str) -> Option<(&'static str, &'static str)> {
         .map(|(_, projector_repo, file)| (*projector_repo, *file))
 }
 
+/// Find the projector for a GGUF vision model given only its file path
+/// (models live in `<models_dir>/<owner>/<repo>/<file>`): an `mmproj` file
+/// next to it, else the companion projector repo's file if downloaded.
+pub fn find_projector(model_path: &Path) -> Option<PathBuf> {
+    let dir = model_path.parent()?;
+    let sibling = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().to_lowercase().contains("mmproj"))
+        })
+        .min_by_key(|path| {
+            // Prefer f16 projectors, like `pick_files`.
+            let name = path.to_string_lossy().to_lowercase();
+            (!name.contains("f16"), name)
+        });
+    if sibling.is_some() {
+        return sibling;
+    }
+    let (projector_repo, file) = companion_projector(&model_path.to_string_lossy())?;
+    // dir = <models_dir>/<owner>/<repo>
+    let models_dir = dir.parent()?.parent()?;
+    let path = repo_dir(models_dir, projector_repo).join(file);
+    path.is_file().then_some(path)
+}
+
 /// Built-in models, in display order.
 pub const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
@@ -322,6 +352,29 @@ mod tests {
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn find_projector_sibling_and_companion() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = "mradermacher/llama-joycaption-beta-one-hf-llava-GGUF";
+        let model_dir = repo_dir(root.path(), repo);
+        std::fs::create_dir_all(&model_dir).unwrap();
+        let model = model_dir.join("m.Q4_K_M.gguf");
+        std::fs::write(&model, b"x").unwrap();
+        assert!(find_projector(&model).is_none());
+        // Companion repo file on disk is found.
+        let (projector_repo, file) = companion_projector(repo).unwrap();
+        let projector_dir = repo_dir(root.path(), projector_repo);
+        std::fs::create_dir_all(&projector_dir).unwrap();
+        std::fs::write(projector_dir.join(file), b"x").unwrap();
+        assert_eq!(find_projector(&model).unwrap(), projector_dir.join(file));
+        // A sibling mmproj wins.
+        std::fs::write(model_dir.join("m.mmproj-f16.gguf"), b"x").unwrap();
+        assert_eq!(
+            find_projector(&model).unwrap(),
+            model_dir.join("m.mmproj-f16.gguf")
+        );
     }
 
     #[test]
