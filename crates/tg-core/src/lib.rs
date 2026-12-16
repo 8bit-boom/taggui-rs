@@ -6,6 +6,7 @@
 pub mod export;
 pub mod filter;
 pub mod image_entry;
+pub mod imageio;
 pub mod insertion;
 pub mod prompt_vars;
 pub mod settings;
@@ -48,7 +49,10 @@ pub fn scan_directory(
         // `image` crate - it only decodes what the format needs... for
         // most formats it decodes everything; the GUI does this in a
         // background thread pool).
-        let dimensions = image::image_dimensions(&path).ok();
+        let dimensions = image::ImageReader::open(&path)
+            .and_then(|reader| reader.with_guessed_format())
+            .ok()
+            .and_then(|reader| reader.into_dimensions().ok());
         let file_size = std::fs::metadata(&path).ok().map(|meta| meta.len());
         let has_caption_file = sidecar::has_caption_file(&path);
         let tags = if has_caption_file {

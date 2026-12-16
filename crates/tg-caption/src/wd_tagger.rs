@@ -93,10 +93,11 @@ pub fn preprocess_image(
     use image::imageops::FilterType;
     use image::RgbaImage;
 
-    let decoded = image::open(image_path).map_err(|source| WdTaggerError::Image {
-        path: image_path.to_path_buf(),
-        source,
-    })?;
+    let decoded =
+        tg_core::imageio::open_image(image_path).map_err(|source| WdTaggerError::Image {
+            path: image_path.to_path_buf(),
+            source,
+        })?;
     // White-composite the alpha channel.
     let mut canvas = RgbaImage::from_pixel(
         decoded.width(),

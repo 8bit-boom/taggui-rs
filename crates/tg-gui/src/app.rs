@@ -1169,7 +1169,7 @@ impl TagGuiApp {
         let thumbnail_requests = self.thumbnail_requests.clone();
         thread::spawn(move || {
             while let Some((index, path)) = thumbnail_requests.lock().unwrap().pop_front() {
-                if let Ok(image) = image::open(&path) {
+                if let Ok(image) = tg_core::imageio::open_image(&path) {
                     // EXIF orientation (the Python app rotates per the tag).
                     let orientation = crate::extras::exif_orientation(&path);
                     let mut rgba = image.to_rgba8();
@@ -1198,7 +1198,7 @@ impl TagGuiApp {
         let viewer_requests = self.viewer_requests.clone();
         thread::spawn(move || {
             while let Some((index, path)) = viewer_requests.lock().unwrap().pop_front() {
-                if let Ok(image) = image::open(&path) {
+                if let Ok(image) = tg_core::imageio::open_image(&path) {
                     let orientation = crate::extras::exif_orientation(&path);
                     let mut rgba = image.to_rgba8();
                     crate::extras::apply_orientation(&mut rgba, orientation);

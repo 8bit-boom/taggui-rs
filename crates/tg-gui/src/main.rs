@@ -5,6 +5,8 @@ mod app;
 mod chains;
 mod compare;
 mod convert;
+#[cfg(not(test))]
+mod crashlog;
 mod extras;
 mod logging;
 mod panels;
@@ -25,7 +27,12 @@ fn main() {}
 
 #[cfg(not(test))]
 fn main() -> Result<(), eframe::Error> {
-    let _log_guard = logging::init();
+    logging::init();
+    crashlog::install();
+    let previous_crashed = logging::mark_session_start();
+    if previous_crashed {
+        tracing::warn!("the previous session did not exit cleanly (crashed or was killed)");
+    }
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         gpu_backend = tg_caption::gpu::gpu_backend(),
@@ -48,11 +55,27 @@ fn main() -> Result<(), eframe::Error> {
     let result = eframe::run_native(
         "taggui-rs",
         options,
-        Box::new(|_creation_context| Ok(Box::new(app::TagGuiApp::new(settings)))),
+        Box::new(move |_creation_context| {
+            let mut app = app::TagGuiApp::new(settings);
+            if previous_crashed {
+                app.log(format!(
+                    "The previous session ended unexpectedly. Details (if any) are in {} - \
+                     look at the newest taggui.*.log and crash.log.",
+                    logging::log_dir().display()
+                ));
+            }
+            Ok(Box::new(app))
+        }),
     );
     match &result {
-        Ok(()) => tracing::info!("taggui-rs exited normally"),
-        Err(error) => tracing::error!(%error, "the window/event loop failed"),
+        Ok(()) => {
+            logging::mark_clean_exit();
+            tracing::info!("taggui-rs exited normally");
+        }
+        Err(error) => {
+            logging::mark_clean_exit();
+            tracing::error!(%error, "the window/event loop failed");
+        }
     }
     result
 }

@@ -34,8 +34,35 @@ static BACKEND_INIT: OnceLock<()> = OnceLock::new();
 
 pub fn init_backend() {
     BACKEND_INIT.get_or_init(|| unsafe {
+        // Route llama.cpp / ggml / mtmd's own log output (CUDA errors,
+        // out-of-memory, assertion text) into `tracing`; otherwise it only
+        // goes to stderr, which a double-clicked Windows app never shows.
+        sys::llama_log_set(Some(native_log), std::ptr::null_mut());
+        sys::mtmd_log_set(Some(native_log), std::ptr::null_mut());
         sys::llama_backend_init();
     });
+}
+
+/// `ggml_log_callback`: forward one native log line to `tracing`.
+unsafe extern "C" fn native_log(
+    level: sys::ggml_log_level,
+    text: *const std::os::raw::c_char,
+    _user_data: *mut std::os::raw::c_void,
+) {
+    if text.is_null() {
+        return;
+    }
+    let line = std::ffi::CStr::from_ptr(text).to_string_lossy();
+    let line = line.trim_end();
+    if line.is_empty() {
+        return;
+    }
+    match level {
+        sys::GGML_LOG_LEVEL_ERROR => tracing::error!(target: "llama", "{line}"),
+        sys::GGML_LOG_LEVEL_WARN => tracing::warn!(target: "llama", "{line}"),
+        sys::GGML_LOG_LEVEL_DEBUG => tracing::trace!(target: "llama", "{line}"),
+        _ => tracing::debug!(target: "llama", "{line}"),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -113,7 +140,7 @@ fn build_prompt(prompt: &str, with_vision: bool) -> String {
 
 /// Decode an image into opaque-composited RGB8 bytes.
 fn load_rgb(image_path: &Path) -> Result<(u32, u32, Vec<u8>), LocalError> {
-    let decoded = image::open(image_path).map_err(|source| LocalError::Image {
+    let decoded = tg_core::imageio::open_image(image_path).map_err(|source| LocalError::Image {
         path: image_path.to_path_buf(),
         source,
     })?;
@@ -430,6 +457,7 @@ pub fn run_local_captioning(
                 LocalError::ModelLoad(config.model_path.display().to_string()).to_string(),
             );
         }
+        tracing::info!("local captioning: model weights loaded");
         let vocab = sys::llama_model_get_vocab(model);
         let mut ctx_params = sys::llama_context_default_params();
         ctx_params.n_ctx = config.n_ctx;
@@ -454,8 +482,10 @@ pub fn run_local_captioning(
                     .to_string(),
             );
         }
+        tracing::info!(n_ctx = config.n_ctx, "local captioning: context created");
         let mut mtmd: *mut sys::mtmd_context = std::ptr::null_mut();
         if let Some(mmproj_path) = &config.mmproj_path {
+            tracing::info!(mmproj = %mmproj_path.display(), "local captioning: loading projector");
             if let Ok(mmproj_c) = cstring(mmproj_path) {
                 let mut mtmd_params = sys::mtmd_context_params_default();
                 mtmd_params.print_timings = false;
@@ -469,7 +499,9 @@ pub fn run_local_captioning(
             }
         }
         let n_batch = ctx_params.n_batch as c_int;
+        tracing::info!("local captioning: ready, starting images");
         for (index, image_path) in jobs {
+            tracing::debug!(image = %image_path.display(), "local captioning: image start");
             let started = std::time::Instant::now();
             let (caption, error) = match caption_single(
                 vocab,
@@ -497,8 +529,10 @@ pub fn run_local_captioning(
         if !mtmd.is_null() {
             sys::mtmd_free(mtmd);
         }
+        tracing::info!("local captioning: freeing model");
         sys::llama_free(lctx);
         sys::llama_model_free(model);
+        tracing::info!("local captioning: model freed");
     }
 }
 

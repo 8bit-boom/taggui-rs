@@ -211,7 +211,7 @@ fn save_converted(
     format: &str,
     quality: u8,
 ) -> Result<(), String> {
-    let decoded = image::open(path).map_err(|error| error.to_string())?;
+    let decoded = tg_core::imageio::open_image(path).map_err(|error| error.to_string())?;
     // JPEG/BMP have no alpha channel in PIL's default conversion.
     let prepared = match format {
         "JPEG" | "BMP" => DynamicImage::ImageRgb8(decoded.to_rgb8()),

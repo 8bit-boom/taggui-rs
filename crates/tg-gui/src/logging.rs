@@ -32,10 +32,37 @@ pub fn open_log_dir() {
     }
 }
 
-/// Install the global subscriber and panic hook. Keep the returned guard
-/// alive for the whole run: dropping it flushes the file writer.
+/// Marker file: present while the app is running, removed on a clean
+/// exit. Finding it at startup means the previous run died abruptly
+/// (native crash, killed process) without being able to say why.
 #[cfg(not(test))]
-pub fn init() -> Option<tracing_appender::non_blocking::WorkerGuard> {
+fn running_marker() -> PathBuf {
+    log_dir().join("running.lock")
+}
+
+/// Record that a session started. Returns `true` if the previous one did
+/// not exit cleanly.
+#[cfg(not(test))]
+pub fn mark_session_start() -> bool {
+    let marker = running_marker();
+    let crashed = marker.exists();
+    let _ = std::fs::write(&marker, std::process::id().to_string());
+    crashed
+}
+
+/// Record a clean shutdown.
+#[cfg(not(test))]
+pub fn mark_clean_exit() {
+    let _ = std::fs::remove_file(running_marker());
+}
+
+/// Install the global subscriber and panic hook.
+///
+/// File writes are synchronous (no background thread): a native crash
+/// kills the process instantly, and a buffered writer would lose exactly
+/// the last lines that explain it.
+#[cfg(not(test))]
+pub fn init() {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
     use tracing_subscriber::{fmt, EnvFilter};
@@ -57,17 +84,11 @@ pub fn init() -> Option<tracing_appender::non_blocking::WorkerGuard> {
         .filename_suffix("log")
         .max_log_files(7)
         .build(&dir);
-    let (file_layer, guard) = match appender {
-        Ok(appender) => {
-            let (writer, guard) = tracing_appender::non_blocking(appender);
-            (
-                Some(fmt::layer().with_ansi(false).with_writer(writer)),
-                Some(guard),
-            )
-        }
+    let file_layer = match appender {
+        Ok(appender) => Some(fmt::layer().with_ansi(false).with_writer(appender)),
         Err(error) => {
             eprintln!("could not open the log file in {}: {error}", dir.display());
-            (None, None)
+            None
         }
     };
     let _ = tracing_subscriber::registry()
@@ -85,7 +106,6 @@ pub fn init() -> Option<tracing_appender::non_blocking::WorkerGuard> {
         );
         default_hook(info);
     }));
-    guard
 }
 
 #[cfg(test)]

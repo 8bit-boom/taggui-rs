@@ -149,7 +149,7 @@ pub fn strip_think_block(text: &str) -> String {
 /// Encode an image file as the data URI the chat API expects (JPEG
 /// re-encode, like the Python client).
 pub fn image_to_data_uri(image_path: &Path) -> Result<String, CaptionError> {
-    let image = image::open(image_path).map_err(|source| {
+    let image = tg_core::imageio::open_image(image_path).map_err(|source| {
         CaptionError::UnexpectedResponse(format!(
             "failed to read {}: {source}",
             image_path.display()
