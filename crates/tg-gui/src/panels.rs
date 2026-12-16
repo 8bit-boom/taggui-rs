@@ -155,20 +155,26 @@ fn list_row(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize) {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let row = ui.horizontal(|ui| {
+    // Thumbnail on top, one-line name below: long hash-style file names no
+    // longer wrap into a ragged column beside the picture.
+    let tag_count = app.images[index].tags.len();
+    let width = ui.available_width().clamp(60.0, 220.0);
+    let row = ui.vertical(|ui| {
+        ui.set_width(width);
         if let Some(handle) = app.thumbnails.get(&index) {
             let size = handle.size_vec2();
             let scale = if size.x > 0.0 {
-                (160.0 / size.x).min(1.0)
+                (width / size.x).min(1.0)
             } else {
                 1.0
             };
             ui.add(egui::Image::new(handle).fit_to_exact_size(size * scale));
         } else {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(48.0), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 2.0, Color32::from_gray(40));
         }
-        ui.add(egui::Label::new(name).wrap());
+        ui.add(egui::Label::new(&name).truncate())
+            .on_hover_text(format!("{name}\n{tag_count} tags"));
     });
     let response = ui.allocate_rect(row.response.rect, egui::Sense::click());
     handle_click(ui, app, index, &response);
@@ -288,98 +294,112 @@ pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
         .default_width(320.0)
         .min_width(260.0)
         .show(ctx, |ui| {
-            ui.heading("Auto-Captioner");
-            crate::presets::profiles_row(ui, app);
-            ui.horizontal(|ui| {
-                // Python refuses to open the chain dialog while a normal
-                // captioning run shares the model cache.
-                let response =
-                    ui.add_enabled(!app.caption_running, egui::Button::new("Model Chains..."));
-                if response.clicked() {
-                    crate::chains::open(app);
-                }
-                let ai_response = ui.add_enabled(
-                    !app.caption_running && !app.chain.running,
-                    egui::Button::new("AI Compare..."),
-                );
-                if ai_response.clicked() {
-                    crate::ai_compare::open(app);
-                }
-            });
-            // GPU status line.
-            let build_backend = tg_caption::gpu::gpu_backend();
-            let nvidia_count = app.gpus.iter().filter(|gpu| gpu.is_nvidia).count();
-            let status = if nvidia_count > 0 && build_backend == "cuda" {
-                format!(
-                    "GPU: {} - build: CUDA (offloaded)",
-                    app.gpus
-                        .iter()
-                        .filter(|gpu| gpu.is_nvidia)
-                        .map(|gpu| match gpu.vram_mb {
-                            Some(vram) => {
-                                format!("{} ({} MiB)", gpu.name, vram)
-                            }
-                            None => gpu.name.clone(),
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            } else if nvidia_count > 0 {
-                "GPU detected, but this build is CPU-only. Re-run \
-                 install.bat for a CUDA build."
-                    .to_string()
-            } else if !app.gpus.is_empty() {
-                format!(
-                    "GPUs: {} - build: {build_backend}",
-                    app.gpus
-                        .iter()
-                        .map(|gpu| gpu.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            } else {
-                format!("No GPU detected - build: {build_backend}")
-            };
-            ui.small(status);
-            let previous_backend = app.backend;
-            egui::ComboBox::from_id_salt("backend")
-                .selected_text(app.backend.as_str())
-                .show_ui(ui, |ui| {
-                    for backend in [
-                        crate::app::CaptionBackend::RemoteApi,
-                        crate::app::CaptionBackend::LocalGguf,
-                        crate::app::CaptionBackend::WdTagger,
-                    ] {
-                        ui.selectable_value(&mut app.backend, backend, backend.as_str());
+            // Start/Stop and progress stay pinned at the bottom so they are
+            // always reachable however long the settings above get.
+            egui::TopBottomPanel::bottom("caption_run").show_inside(ui, |ui| {
+                ui.add_space(4.0);
+                run_controls(ui, app);
+                if !app.caption_failures.is_empty() {
+                    ui.separator();
+                    ui.label(format!("{} failed:", app.caption_failures.len()));
+                    for (name, error) in app.caption_failures.iter().take(10) {
+                        ui.colored_label(
+                            Color32::from_rgb(240, 110, 110),
+                            format!("{name}: {error}"),
+                        );
                     }
+                }
+                ui.add_space(4.0);
+            });
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.heading("Auto-Captioner");
+                    crate::presets::profiles_row(ui, app);
+                    ui.horizontal(|ui| {
+                        // Python refuses to open the chain dialog while a normal
+                        // captioning run shares the model cache.
+                        let response = ui.add_enabled(
+                            !app.caption_running,
+                            egui::Button::new("Model Chains..."),
+                        );
+                        if response.clicked() {
+                            crate::chains::open(app);
+                        }
+                        let ai_response = ui.add_enabled(
+                            !app.caption_running && !app.chain.running,
+                            egui::Button::new("AI Compare..."),
+                        );
+                        if ai_response.clicked() {
+                            crate::ai_compare::open(app);
+                        }
+                    });
+                    // GPU status line.
+                    let build_backend = tg_caption::gpu::gpu_backend();
+                    let nvidia_count = app.gpus.iter().filter(|gpu| gpu.is_nvidia).count();
+                    let status = if nvidia_count > 0 && build_backend == "cuda" {
+                        format!(
+                            "GPU: {} - build: CUDA (offloaded)",
+                            app.gpus
+                                .iter()
+                                .filter(|gpu| gpu.is_nvidia)
+                                .map(|gpu| match gpu.vram_mb {
+                                    Some(vram) => {
+                                        format!("{} ({} MiB)", gpu.name, vram)
+                                    }
+                                    None => gpu.name.clone(),
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    } else if nvidia_count > 0 {
+                        "GPU detected, but this build is CPU-only. Re-run \
+                 install.bat for a CUDA build."
+                            .to_string()
+                    } else if !app.gpus.is_empty() {
+                        format!(
+                            "GPUs: {} - build: {build_backend}",
+                            app.gpus
+                                .iter()
+                                .map(|gpu| gpu.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    } else {
+                        format!("No GPU detected - build: {build_backend}")
+                    };
+                    ui.small(status);
+                    let previous_backend = app.backend;
+                    egui::ComboBox::from_id_salt("backend")
+                        .selected_text(app.backend.as_str())
+                        .show_ui(ui, |ui| {
+                            for backend in [
+                                crate::app::CaptionBackend::RemoteApi,
+                                crate::app::CaptionBackend::LocalGguf,
+                                crate::app::CaptionBackend::WdTagger,
+                            ] {
+                                ui.selectable_value(&mut app.backend, backend, backend.as_str());
+                            }
+                        });
+                    if app.backend != previous_backend {
+                        crate::presets::switch_backend_settings(app, previous_backend);
+                    }
+                    ui.separator();
+                    match app.backend {
+                        crate::app::CaptionBackend::RemoteApi => {
+                            remote_api_settings(ui, app);
+                            crate::vllm_server::panel(ui, app);
+                        }
+                        crate::app::CaptionBackend::LocalGguf => {
+                            local_gguf_settings(ui, app);
+                        }
+                        crate::app::CaptionBackend::WdTagger => {
+                            wd_tagger_settings(ui, app);
+                        }
+                    }
+                    ui.separator();
+                    model_manager(ui, app);
                 });
-            if app.backend != previous_backend {
-                crate::presets::switch_backend_settings(app, previous_backend);
-            }
-            ui.separator();
-            match app.backend {
-                crate::app::CaptionBackend::RemoteApi => {
-                    remote_api_settings(ui, app);
-                    crate::vllm_server::panel(ui, app);
-                }
-                crate::app::CaptionBackend::LocalGguf => {
-                    local_gguf_settings(ui, app);
-                }
-                crate::app::CaptionBackend::WdTagger => {
-                    wd_tagger_settings(ui, app);
-                }
-            }
-            ui.separator();
-            run_controls(ui, app);
-            if !app.caption_failures.is_empty() {
-                ui.separator();
-                ui.label(format!("{} failed:", app.caption_failures.len()));
-                for (name, error) in app.caption_failures.iter().take(10) {
-                    ui.label(format!("{name}: {error}"));
-                }
-            }
-            ui.separator();
-            model_manager(ui, app);
         });
 }
 
@@ -396,6 +416,16 @@ fn remote_api_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
         ui.end_row();
         generation_grid(ui, app);
     });
+    sampling_section(ui, app);
+}
+
+/// Collapsible advanced generation parameters.
+fn sampling_section(ui: &mut egui::Ui, app: &mut TagGuiApp) {
+    egui::CollapsingHeader::new("Generation parameters")
+        .default_open(false)
+        .show(ui, |ui| {
+            egui::Grid::new("sampling_settings").show(ui, |ui| sampling_grid(ui, app));
+        });
 }
 
 /// Target image-generation models of the prompt template library
@@ -467,6 +497,34 @@ fn generation_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     ui.label("Max tokens");
     ui.add(egui::DragValue::new(&mut app.max_tokens).range(1..=2000));
     ui.end_row();
+    ui.label("Skip tagged images");
+    ui.checkbox(
+        &mut app.skip_already_captioned,
+        "Skip images that already have tags",
+    );
+    ui.end_row();
+    ui.label("Test run (0 = off)");
+    ui.add(egui::DragValue::new(&mut app.test_run_count).range(0..=1000));
+    ui.end_row();
+    ui.label("Caption position");
+    egui::ComboBox::from_id_salt("caption_position")
+        .selected_text(app.caption_position.as_str())
+        .show_ui(ui, |ui| {
+            for position in [
+                tg_core::tags::CaptionPosition::AfterLastTag,
+                tg_core::tags::CaptionPosition::BeforeFirstTag,
+                tg_core::tags::CaptionPosition::OverwriteFirstTag,
+                tg_core::tags::CaptionPosition::OverwriteAllTags,
+                tg_core::tags::CaptionPosition::DoNotAdd,
+            ] {
+                ui.selectable_value(&mut app.caption_position, position, position.as_str());
+            }
+        });
+    ui.end_row();
+}
+
+/// Advanced sampling knobs and preset pickers (collapsed by default).
+fn sampling_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     ui.label("Sampling");
     ui.checkbox(&mut app.do_sample, "");
     ui.end_row();
@@ -493,30 +551,6 @@ fn generation_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             .range(0.5..=2.0)
             .speed(0.01),
     );
-    ui.end_row();
-    ui.label("Skip tagged images");
-    ui.checkbox(
-        &mut app.skip_already_captioned,
-        "Skip images that already have tags",
-    );
-    ui.end_row();
-    ui.label("Test run (0 = off)");
-    ui.add(egui::DragValue::new(&mut app.test_run_count).range(0..=1000));
-    ui.end_row();
-    ui.label("Caption position");
-    egui::ComboBox::from_id_salt("caption_position")
-        .selected_text(app.caption_position.as_str())
-        .show_ui(ui, |ui| {
-            for position in [
-                tg_core::tags::CaptionPosition::AfterLastTag,
-                tg_core::tags::CaptionPosition::BeforeFirstTag,
-                tg_core::tags::CaptionPosition::OverwriteFirstTag,
-                tg_core::tags::CaptionPosition::OverwriteAllTags,
-                tg_core::tags::CaptionPosition::DoNotAdd,
-            ] {
-                ui.selectable_value(&mut app.caption_position, position, position.as_str());
-            }
-        });
     ui.end_row();
     // Python: "Apply Preset" / "Apply" next to the preset pickers.
     ui.label("Generation preset");
@@ -640,6 +674,7 @@ fn local_gguf_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
         ui.end_row();
         generation_grid(ui, app);
     });
+    sampling_section(ui, app);
     ui.small("0 GPU layers = CPU-only; higher values offload more to the         GPU (needs a CUDA/Vulkan build of the binary). Local captioning         runs one image at a time.");
 }
 

@@ -461,18 +461,26 @@ impl TagGuiApp {
                 None => true,
             })
             .collect();
-        // Keep the selection valid.
-        if let Some(selected) = self.selected {
-            if !self.visible_indices.contains(&selected) {
-                let nearest = self
-                    .visible_indices
+        // Keep the selection valid. Go through `select` so the viewer and
+        // the tag text load for the new selection (assigning `selected`
+        // directly left the viewer blank after opening a folder).
+        let new_selection = if let Some(selected) = self.selected {
+            if self.visible_indices.contains(&selected) {
+                None
+            } else {
+                self.visible_indices
                     .iter()
                     .copied()
-                    .min_by_key(|&index| index.abs_diff(selected));
-                self.selected = nearest;
+                    .min_by_key(|&index| index.abs_diff(selected))
             }
-        } else if let Some(&first) = self.visible_indices.first() {
-            self.selected = Some(first);
+        } else {
+            self.visible_indices.first().copied()
+        };
+        if let Some(index) = new_selection {
+            self.select(index);
+        } else if self.selected.is_some() && self.visible_indices.is_empty() {
+            self.selected = None;
+            self.viewer_image = None;
         }
         let visible: std::collections::HashSet<usize> =
             self.visible_indices.iter().copied().collect();
@@ -1377,7 +1385,6 @@ impl eframe::App for TagGuiApp {
         self.extras = extras;
         super::presets::presets_panel(ctx, self);
         super::panels::image_list(ctx, self);
-        super::panels::viewer(ctx, self);
         super::panels::tag_editor(ctx, self);
         super::panels::captioner(ctx, self);
         // The extras panel owns the bottom slot; it borrows the app's
@@ -1385,6 +1392,9 @@ impl eframe::App for TagGuiApp {
         let mut extras = std::mem::take(&mut self.extras);
         super::extras::extras_panel(ctx, self, &mut extras);
         self.extras = extras;
+        // The central panel must come after every side/bottom panel so it
+        // sizes itself to the space that is actually left over.
+        super::panels::viewer(ctx, self);
         super::convert::convert_window(ctx, self);
         super::convert::summary_window(ctx, self);
         super::compare::window(ctx, self);

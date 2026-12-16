@@ -46,6 +46,7 @@ pub struct ChainState {
     workers: Vec<JoinHandle<()>>,
     step_failed: usize,
     step_total: usize,
+    step_done: usize,
     pub confirm_continue: bool,
     pub console: Vec<String>,
 }
@@ -191,6 +192,7 @@ fn start_step(app: &mut TagGuiApp) {
     state.receiver = Some(receiver);
     state.workers.clear();
     state.step_failed = 0;
+    state.step_done = 0;
     state.step_total = targets.len();
     match crate::runner::spawn_caption_run(
         crate::runner::RunOptions {
@@ -223,6 +225,7 @@ fn poll(app: &mut TagGuiApp) {
         }
         app.chain.receiver = Some(receiver);
         for result in results {
+            app.chain.step_done += 1;
             let number = app.chain.step_index + 1;
             match (result.caption, result.error) {
                 (Some(caption), _) => {
@@ -405,6 +408,27 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                 });
             });
 
+            if running {
+                let total = app.chain.step_total.max(1);
+                let done = app.chain.step_done.min(total);
+                let step_count = app.chain.steps.len();
+                let text = if done == 0 {
+                    format!(
+                        "Step {}/{step_count} - loading the model (a missing image projector is \
+                         downloaded first - this can take a while)...",
+                        app.chain.step_index + 1
+                    )
+                } else {
+                    format!(
+                        "Step {}/{step_count} - image {done}/{total}",
+                        app.chain.step_index + 1
+                    )
+                };
+                // Overall progress across all steps.
+                let overall = (app.chain.step_index * total + done) as f32
+                    / (step_count.max(1) * total) as f32;
+                ui.add(egui::ProgressBar::new(overall).text(text));
+            }
             if !app.chain.console.is_empty() {
                 egui::ScrollArea::vertical()
                     .id_salt("chain_console")
