@@ -7,15 +7,25 @@ use crate::app::TagGuiApp;
 /// Apply the persisted font size and UI scale to the egui context. Cheap
 /// no-op when nothing changed since the last call.
 pub fn apply_appearance(ctx: &egui::Context, app: &mut TagGuiApp) {
-    let key = (app.settings.font_size, app.settings.ui_scale_percent);
-    if app.applied_appearance == Some(key) {
+    let key = (
+        app.settings.font_size,
+        app.settings.ui_scale_percent,
+        app.settings.theme.clone(),
+    );
+    if app.applied_appearance.as_ref() == Some(&key) {
         return;
     }
     app.applied_appearance = Some(key);
+    ctx.set_theme(match app.settings.theme.as_str() {
+        "light" => egui::ThemePreference::Light,
+        "dark" => egui::ThemePreference::Dark,
+        _ => egui::ThemePreference::System,
+    });
     ctx.set_zoom_factor(app.settings.ui_scale_percent.clamp(50, 300) as f32 / 100.0);
     // Python's default is 16 pt; egui's default body is 12.5 px.
     let body = app.settings.font_size.clamp(8, 48) as f32 * (12.5 / 16.0);
-    ctx.style_mut(|style| {
+    // Both themes get the font sizes, so switching never resets them.
+    ctx.all_styles_mut(|style| {
         use egui::TextStyle::*;
         for (text_style, scale) in [
             (Small, 0.75),
@@ -49,6 +59,19 @@ pub fn settings_window(ctx: &egui::Context, app: &mut TagGuiApp) {
                     let settings = &mut app.settings;
                     ui.label("Font size (pt)");
                     ui.add(egui::DragValue::new(&mut settings.font_size).range(8..=48));
+                    ui.end_row();
+                    ui.label("Theme");
+                    egui::ComboBox::from_id_salt("theme")
+                        .selected_text(match settings.theme.as_str() {
+                            "light" => "Light",
+                            "dark" => "Dark",
+                            _ => "System",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut settings.theme, "system".to_owned(), "System");
+                            ui.selectable_value(&mut settings.theme, "dark".to_owned(), "Dark");
+                            ui.selectable_value(&mut settings.theme, "light".to_owned(), "Light");
+                        });
                     ui.end_row();
                     ui.label("UI scale (%)");
                     ui.add(egui::DragValue::new(&mut settings.ui_scale_percent).range(50..=300));

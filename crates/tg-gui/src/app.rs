@@ -73,7 +73,7 @@ pub struct TagGuiApp {
     pub token_counter: Option<tg_core::filter::TokenCounter>,
     pub tag_list: crate::tag_list::TagListState,
     /// `(font_size, ui_scale_percent)` last applied to the egui context.
-    pub applied_appearance: Option<(u32, u32)>,
+    pub applied_appearance: Option<(u32, u32, String)>,
     /// Filter text as typed; `filter_parsed` is the parsed result.
     pub filter_text: String,
     pub filter_parsed: Option<Filter>,

@@ -159,7 +159,8 @@ fn handle_click(ui: &egui::Ui, app: &mut TagGuiApp, index: usize, response: &egu
 fn grid_cell(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize) {
     const CELL: f32 = 96.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(CELL), egui::Sense::click());
-    ui.painter().rect_filled(rect, 2.0, Color32::from_gray(40));
+    ui.painter()
+        .rect_filled(rect, 2.0, ui.visuals().faint_bg_color);
     if let Some(handle) = app.thumbnails.get(&index) {
         let size = handle.size_vec2();
         let scale = (CELL / size.x.max(1.0)).min(CELL / size.y.max(1.0));
@@ -201,7 +202,8 @@ fn list_row(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize) {
             ui.add(egui::Image::new(handle).fit_to_exact_size(size * scale));
         } else {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), egui::Sense::hover());
-            ui.painter().rect_filled(rect, 2.0, Color32::from_gray(40));
+            ui.painter()
+                .rect_filled(rect, 2.0, ui.visuals().faint_bg_color);
         }
         ui.add(egui::Label::new(&name).truncate())
             .on_hover_text(format!("{name}\n{tag_count} tags"));
@@ -304,7 +306,7 @@ pub fn tag_editor(ctx: &egui::Context, app: &mut TagGuiApp) {
                 let tokens = counter.token_count(&caption);
                 let text = format!("{tokens} / {} tokens", tg_core::stats::MAX_TOKEN_COUNT);
                 if tokens > tg_core::stats::MAX_TOKEN_COUNT {
-                    ui.colored_label(Color32::from_rgb(220, 80, 60), text);
+                    ui.colored_label(ui.visuals().error_fg_color, text);
                 } else {
                     ui.label(text);
                 }
@@ -333,10 +335,7 @@ pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
                     ui.separator();
                     ui.label(format!("{} failed:", app.caption_failures.len()));
                     for (name, error) in app.caption_failures.iter().take(10) {
-                        ui.colored_label(
-                            Color32::from_rgb(240, 110, 110),
-                            format!("{name}: {error}"),
-                        );
+                        ui.colored_label(ui.visuals().error_fg_color, format!("{name}: {error}"));
                     }
                 }
                 ui.add_space(4.0);
@@ -999,7 +998,7 @@ pub fn log_panel(ctx: &egui::Context, app: &mut TagGuiApp) {
                     for line in &app.log {
                         let lower = line.to_lowercase();
                         if lower.contains("failed") || lower.contains("error") {
-                            ui.colored_label(Color32::from_rgb(240, 110, 110), line);
+                            ui.colored_label(ui.visuals().error_fg_color, line);
                         } else {
                             ui.label(line);
                         }
