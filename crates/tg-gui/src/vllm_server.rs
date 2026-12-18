@@ -244,7 +244,8 @@ pub fn panel(ui: &mut egui::Ui, app: &mut TagGuiApp) {
                 }
                 ServerKind::Llama => {
                     "llama-server is not bundled: get it from the llama.cpp releases \
-                     (a recent build supports the newest model families, e.g. Inkling 2). \
+                     (mainline b12611+ for Inkling 2 with the ggml-org files; Unsloth's \
+                     own build for the unsloth/ files). \
                      A Hugging Face model is downloaded by llama-server on first start. \
                      When it is ready the Remote API URL, key and model are filled in."
                 }
@@ -380,10 +381,25 @@ fn llama_settings(
         }
         if ui
             .button("Inkling 2 Mini")
-            .on_hover_text("ggml-org/Inkling-2-Mini-GGUF:IQ4_NL (downloaded by llama-server)")
+            .on_hover_text(
+                "ggml-org/Inkling-2-Mini-GGUF:IQ4_NL - needs a mainline llama-server \
+                 build b12611 or newer",
+            )
             .clicked()
         {
             v.llama_model = "ggml-org/Inkling-2-Mini-GGUF:IQ4_NL".to_owned();
+            v.llama_mmproj.clear();
+        }
+        if ui
+            .button("Inkling 2 Mini (Unsloth)")
+            .on_hover_text(
+                "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M - Unsloth's files use their own \
+                 layout and need Unsloth's llama-server build (from Unsloth Studio / \
+                 Desktop or their llama.cpp prebuilts): set Launcher to its path",
+            )
+            .clicked()
+        {
+            v.llama_model = "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M".to_owned();
             v.llama_mmproj.clear();
         }
         if ui

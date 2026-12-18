@@ -183,7 +183,7 @@ pub const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         repo: "ggml-org/Inkling-2-Mini-GGUF",
         kind: ModelKind::Gguf,
-        note: "very large MoE, ~18 GB; needs a newer llama.cpp than this build",
+        note: "very large MoE, ~18 GB; needs llama.cpp b12611+ (newer than this build)",
     },
     CatalogEntry {
         repo: "SmilingWolf/wd-eva02-large-tagger-v3",
