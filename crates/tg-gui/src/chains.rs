@@ -28,6 +28,8 @@ pub struct ChainState {
     pub open: bool,
     /// Combo selection ("" = no chain loaded).
     pub chain_name: String,
+    /// The chain whose steps are in the working list; reload only on change.
+    loaded_name: String,
     /// Working steps (unsaved until "Save As...").
     pub steps: Vec<CaptionSettings>,
     pub selected_step: Option<usize>,
@@ -313,19 +315,36 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                             ui.selectable_value(&mut app.chain.chain_name, name.clone(), name);
                         }
                     });
-                let loading = app.chain.chain_name.clone();
-                if names.contains(&loading) {
-                    if let Some(steps) = app.settings.model_chains.get(&loading) {
-                        let steps = steps.clone();
-                        if steps.len() != app.chain.steps.len()
-                            || !app.chain.steps.iter().zip(&steps).all(|(a, b)| a == b)
-                        {
-                            app.chain.steps = steps;
-                            app.chain.selected_step = None;
-                        }
+                if app.chain.chain_name != app.chain.loaded_name {
+                    // Load a chain only when the selection changes, so edits
+                    // to the working steps are not reverted every frame.
+                    if let Some(steps) = app.settings.model_chains.get(&app.chain.chain_name) {
+                        app.chain.steps = steps.clone();
+                        app.chain.selected_step = None;
                     }
+                    app.chain.loaded_name = app.chain.chain_name.clone();
                 }
                 ui.add_enabled_ui(!running, |ui| {
+                    let can_save = !app.chain.chain_name.is_empty()
+                        && app.settings.model_chains.contains_key(&app.chain.chain_name);
+                    if ui
+                        .add_enabled(can_save, egui::Button::new("Save"))
+                        .on_hover_text("Save the edited steps over the selected chain.")
+                        .clicked()
+                    {
+                        if app.chain.steps.is_empty() {
+                            app.chain
+                                .console
+                                .push("Add at least one step first.".to_string());
+                        } else {
+                            let name = app.chain.chain_name.clone();
+                            app.settings
+                                .model_chains
+                                .insert(name.clone(), app.chain.steps.clone());
+                            let _ = app.settings.save(&tg_core::settings::default_config_path());
+                            app.chain.console.push(format!("Saved chain \"{name}\"."));
+                        }
+                    }
                     if ui.button("Save As...").clicked() {
                         if app.chain.steps.is_empty() {
                             app.chain
@@ -381,6 +400,32 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                         let snapshot = crate::presets::capture_caption_settings(app);
                         app.chain.steps.push(snapshot);
                         app.chain.selected_step = Some(app.chain.steps.len() - 1);
+                    }
+                    let has_selection = app.chain.selected_step.is_some();
+                    if ui
+                        .add_enabled(has_selection, egui::Button::new("Replace Step"))
+                        .on_hover_text("Overwrite the selected step with the current settings.")
+                        .clicked()
+                    {
+                        if let Some(index) = app.chain.selected_step {
+                            if index < app.chain.steps.len() {
+                                app.chain.steps[index] =
+                                    crate::presets::capture_caption_settings(app);
+                            }
+                        }
+                    }
+                    if ui
+                        .add_enabled(has_selection, egui::Button::new("Load Step"))
+                        .on_hover_text("Copy the selected step into the Auto-Captioner settings so you can change it, then press Replace Step.")
+                        .clicked()
+                    {
+                        if let Some(step) = app
+                            .chain
+                            .selected_step
+                            .and_then(|index| app.chain.steps.get(index).cloned())
+                        {
+                            crate::presets::apply_caption_settings(app, &step);
+                        }
                     }
                     if ui.button("Remove Step").clicked() {
                         if let Some(index) = app.chain.selected_step.take() {
@@ -479,6 +524,7 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                                     .insert(name.clone(), app.chain.steps.clone());
                                 let _ =
                                     app.settings.save(&tg_core::settings::default_config_path());
+                                app.chain.loaded_name = name.clone();
                                 app.chain.chain_name = name;
                                 app.chain.name_prompt_open = false;
                                 app.chain.overwrite_ok = false;
@@ -508,6 +554,7 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                         app.settings.model_chains.remove(&app.chain.chain_name);
                         let _ = app.settings.save(&tg_core::settings::default_config_path());
                         app.chain.chain_name.clear();
+                        app.chain.loaded_name.clear();
                         app.chain.delete_confirm = false;
                     }
                     if ui.button("No").clicked() {
