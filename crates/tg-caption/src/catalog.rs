@@ -176,6 +176,31 @@ pub const CATALOG: &[CatalogEntry] = &[
         note: "very large",
     },
     CatalogEntry {
+        repo: "ggml-org/gemma-4-E2B-it-GGUF",
+        kind: ModelKind::Gguf,
+        note: "Gemma 4, tiny, ~3 GB",
+    },
+    CatalogEntry {
+        repo: "ggml-org/gemma-4-E4B-it-GGUF",
+        kind: ModelKind::Gguf,
+        note: "Gemma 4, small, ~5 GB",
+    },
+    CatalogEntry {
+        repo: "ggml-org/gemma-4-12B-it-GGUF",
+        kind: ModelKind::Gguf,
+        note: "Gemma 4, medium, ~7 GB",
+    },
+    CatalogEntry {
+        repo: "ggml-org/gemma-4-26B-A4B-it-GGUF",
+        kind: ModelKind::Gguf,
+        note: "Gemma 4 MoE, large, ~15 GB",
+    },
+    CatalogEntry {
+        repo: "ggml-org/gemma-4-31B-it-GGUF",
+        kind: ModelKind::Gguf,
+        note: "Gemma 4, very large, ~18 GB",
+    },
+    CatalogEntry {
         repo: "ggml-org/Qwen3.8-27B-GGUF",
         kind: ModelKind::Gguf,
         note: "very large, ~20 GB",
@@ -333,8 +358,8 @@ pub fn pick_files(kind: ModelKind, files: &[String]) -> Vec<String> {
                 rank(
                     f,
                     &[
-                        "q4_k_m", "q4_k_s", "iq4_nl", "iq4_xs", "q5_k_m", "q5_k_s", "q6_k", "q8_0",
-                        "q4_0",
+                        "q4_k_m", "q4_k_s", "iq4_nl", "iq4_xs", "q5_k_m", "q5_k_s", "q6_k", "q4_0",
+                        "q8_0",
                     ],
                 )
             });
@@ -465,6 +490,25 @@ mod tests {
         assert_eq!(
             find_projector(&model).unwrap(),
             model_dir.join("m.mmproj-f16.gguf")
+        );
+    }
+
+    #[test]
+    fn picks_gemma4_q4_0_with_projector_and_skips_mtp_drafters() {
+        let gemma = names(&[
+            "gemma-4-E4B-it-BF16.gguf",
+            "gemma-4-E4B-it-Q4_0.gguf",
+            "gemma-4-E4B-it-Q8_0.gguf",
+            "mmproj-gemma-4-E4B-it-BF16.gguf",
+            "mmproj-gemma-4-E4B-it-Q8_0.gguf",
+            "mtp-gemma-4-E4B-it-Q4_0.gguf",
+        ]);
+        assert_eq!(
+            pick_files(ModelKind::Gguf, &gemma),
+            [
+                "gemma-4-E4B-it-Q4_0.gguf",
+                "mmproj-gemma-4-E4B-it-BF16.gguf"
+            ]
         );
     }
 

@@ -178,6 +178,17 @@ impl Default for WdTaggerSettings {
     }
 }
 
+/// ONNX Runtime allows exactly one environment per process, so it is created
+/// once and shared by every tagger load (chains and re-runs load several).
+fn shared_environment() -> Result<&'static ort::environment::Environment, WdTaggerError> {
+    static ENVIRONMENT: std::sync::OnceLock<Result<ort::environment::Environment, String>> =
+        std::sync::OnceLock::new();
+    ENVIRONMENT
+        .get_or_init(|| ort::init().build().map_err(|source| source.to_string()))
+        .as_ref()
+        .map_err(|message| WdTaggerError::Model(message.clone()))
+}
+
 /// A ready-to-run WD tagger: ONNX session + parsed tag list.
 pub struct WdTagger {
     session: ort::session::Session,
@@ -193,10 +204,8 @@ impl WdTagger {
     /// same directory, like the Python `WdTaggerModel`).
     pub fn load(model_path: &Path) -> Result<Self, WdTaggerError> {
         tracing::info!(model = %model_path.display(), "loading WD tagger");
-        let environment = ort::init()
-            .build()
-            .map_err(|source| WdTaggerError::Model(source.to_string()))?;
-        let session = ort::session::Session::builder(&environment)
+        let environment = shared_environment()?;
+        let session = ort::session::Session::builder(environment)
             .and_then(|mut builder| builder.commit_from_file(model_path))
             .map_err(|source| WdTaggerError::Model(source.to_string()))?;
         // Input shape: [batch?, H, W, 3]; dimension 1 is the side length.
