@@ -280,7 +280,7 @@ Fill in:
 * **Image tokens (min / max)**: how much detail the model gets from each image.
   Dynamic-resolution models (Qwen2.5-VL, Qwen3-VL, Qwen3.8) scale every image
   to between these token counts; about 1000 tokens is roughly one megapixel.
-  The default is 1024 - 2048. Raise the maximum (up to 8192) to catch fine
+  The default is 2048 - 4096 (about 2 to 4 megapixels; lower it on a small GPU). Raise the maximum (up to 8192) to catch fine
   detail such as small text or thin tendrils, at the cost of speed and memory;
   lower it for faster runs. Fixed-resolution models (JoyCaption, LLaVA style)
   always use their native size and ignore this setting.
@@ -320,7 +320,9 @@ template** button:
    | Purpose | For |
    |---|---|
    | General | any image |
-   | Character | one recurring character; leaves out fixed traits so the trigger word learns them |
+   | Character | one recurring character of any kind (also handles non-human ones); leaves out fixed traits so the trigger word learns them |
+   | Person | a real or realistic human: age, hair, eyes, skin, build, clothing, pose, setting |
+   | Anime character | an anime or illustrated character: hair, eyes, outfit, accessories, pose, background |
    | Creature | non-human beings, described in full (body plan, surface, features) |
    | Cosmic horror | eldritch or cosmic-horror scenes: entity, setting, lighting and mood |
    | Style | content only, with no art-style words, so the style is learned implicitly |

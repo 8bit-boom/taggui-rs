@@ -92,8 +92,8 @@ impl Default for LocalModelConfig {
             n_gpu_layers: 0,
             n_ctx: 4096,
             n_threads: 0, // 0 = hardware default
-            image_min_tokens: 1024,
-            image_max_tokens: 2048,
+            image_min_tokens: 2048,
+            image_max_tokens: 4096,
         }
     }
 }
