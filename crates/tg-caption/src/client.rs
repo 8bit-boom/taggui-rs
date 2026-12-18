@@ -315,6 +315,27 @@ pub fn caption_image(
     Ok(strip_think_block(&content))
 }
 
+/// Split a reply that kept its reasoning into `(reasoning, answer)`. The
+/// opening tag is optional (templates often force it into the prompt); with
+/// no closing tag there is no reasoning to separate.
+pub fn split_reasoning(text: &str) -> (Option<String>, String) {
+    match text.find("</think>") {
+        Some(end) => {
+            let reasoning = text[..end].trim();
+            let reasoning = reasoning
+                .strip_prefix("<think>")
+                .unwrap_or(reasoning)
+                .trim();
+            let answer = text[end + "</think>".len()..].trim().to_owned();
+            (
+                (!reasoning.is_empty()).then(|| reasoning.to_owned()),
+                answer,
+            )
+        }
+        None => (None, text.trim().to_owned()),
+    }
+}
+
 /// Make a kept reasoning block well-formed: chat templates often force the
 /// opening `<think>` into the prompt, so the reply starts mid-reasoning and
 /// only contains the closing tag.
@@ -384,6 +405,23 @@ pub fn chat_text(config: &EndpointConfig, prompt: &str) -> Result<String, Captio
 mod tests {
     use super::*;
     use crate::prompt_templates;
+
+    #[test]
+    fn splits_reasoning_from_the_answer() {
+        assert_eq!(
+            split_reasoning("<think>\nstep 1\nstep 2\n</think>\n\na cat"),
+            (Some("step 1\nstep 2".to_owned()), "a cat".to_owned())
+        );
+        assert_eq!(
+            split_reasoning("no opener</think>a cat"),
+            (Some("no opener".to_owned()), "a cat".to_owned())
+        );
+        assert_eq!(
+            split_reasoning("just a cat"),
+            (None, "just a cat".to_owned())
+        );
+        assert_eq!(split_reasoning("<think></think>a cat").0, None);
+    }
 
     #[test]
     fn kept_reasoning_gets_its_opening_tag() {

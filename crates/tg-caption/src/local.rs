@@ -252,7 +252,7 @@ fn flatten_whitespace(text: &str) -> String {
 /// Tidy a generated caption for use as a tag: drop trailing markdown
 /// "notes" sections some models append (`**Tags:** ...`, `[](end)`, `---`)
 /// and flatten whitespace.
-fn clean_caption(text: &str) -> String {
+pub fn tidy_caption(text: &str) -> String {
     let mut kept = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim_start();
@@ -561,16 +561,16 @@ unsafe fn caption_single(
         sys::llama_sampler_free(sampler);
         if params.keep_thinking && !params.disable_thinking {
             // The opening tag was part of our prompt, not the model's output.
+            // Return the raw reply (newlines intact): the caller splits the
+            // reasoning off into its own file.
             let full = if injected_open {
                 format!("<think>\n{output}")
             } else {
                 output
             };
-            // Reasoning often has lines starting with `**` (bold step titles),
-            // so only flatten whitespace here; do not cut at markdown notes.
-            return Ok(flatten_whitespace(&crate::client::with_think_open(&full)));
+            return Ok(crate::client::with_think_open(&full));
         }
-        Ok(clean_caption(&strip_think_block(&output)))
+        Ok(tidy_caption(&strip_think_block(&output)))
     })();
     sys::mtmd_bitmap_free(bitmap);
     result
@@ -951,26 +951,26 @@ mod visible_length_tests {
 
 #[cfg(test)]
 mod clean_tests {
-    use super::clean_caption;
+    use super::tidy_caption;
 
     #[test]
     fn drops_trailing_notes_and_flattens_newlines() {
         let raw = "A rifle on red cloth.\n \n  The light is even.  \n\n**Tags:** a b c\n**Additional Notes:** x\n[](end)";
         assert_eq!(
-            clean_caption(raw),
+            tidy_caption(raw),
             "A rifle on red cloth. The light is even."
         );
     }
 
     #[test]
     fn plain_caption_is_unchanged() {
-        assert_eq!(clean_caption("One sentence."), "One sentence.");
+        assert_eq!(tidy_caption("One sentence."), "One sentence.");
     }
 
     #[test]
     fn leading_bold_text_is_kept() {
         assert_eq!(
-            clean_caption("**Bold** start\nthen text"),
+            tidy_caption("**Bold** start\nthen text"),
             "**Bold** start then text"
         );
     }

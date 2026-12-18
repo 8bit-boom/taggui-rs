@@ -44,6 +44,27 @@ fn image_prompt(template: &str, path: &Path, separator: &str) -> String {
     tg_core::prompt_vars::replace_template_variables(template, &tags, path)
 }
 
+/// Post-process a model reply. When reasoning is being kept, split it off,
+/// save it next to the image as `<name>.think.txt`, and return only the
+/// answer (`tidy` also applies the local engine's caption cleanup).
+fn finish_caption(image: &Path, raw: String, keep_thinking: bool, tidy: bool) -> String {
+    if !keep_thinking {
+        return raw;
+    }
+    let (reasoning, answer) = tg_caption::client::split_reasoning(&raw);
+    if let Some(reasoning) = reasoning {
+        let path = image.with_extension("think.txt");
+        if let Err(error) = std::fs::write(&path, format!("{reasoning}\n")) {
+            tracing::warn!(path = %path.display(), %error, "could not save the reasoning file");
+        }
+    }
+    if tidy {
+        local::tidy_caption(&answer)
+    } else {
+        answer
+    }
+}
+
 pub fn spawn_caption_run(
     options: RunOptions<'_>,
     cancel: Arc<AtomicBool>,
@@ -130,6 +151,8 @@ pub fn spawn_caption_run(
             let paths: std::collections::HashMap<usize, PathBuf> =
                 targets.iter().cloned().collect();
             let separator = options.tag_separator.to_owned();
+            let keep_thinking = params.keep_thinking && !params.disable_thinking;
+            let paths_for_result = paths.clone();
             vec![std::thread::spawn(move || {
                 if let Some((repo, file, dir)) = projector_download {
                     tracing::info!(repo, file, "downloading the model's image projector");
@@ -162,9 +185,16 @@ pub fn spawn_caption_run(
                     &params,
                     &cancel,
                     |progress| {
+                        let caption =
+                            match (progress.caption, paths_for_result.get(&progress.index)) {
+                                (Some(raw), Some(path)) => {
+                                    Some(finish_caption(path, raw, keep_thinking, true))
+                                }
+                                (caption, _) => caption,
+                            };
                         let _ = sender.send(CaptionResult {
                             index: progress.index,
-                            caption: progress.caption,
+                            caption,
                             error: progress.error,
                             elapsed_seconds: progress.elapsed_seconds,
                         });
@@ -268,7 +298,15 @@ pub fn spawn_caption_run(
                         let prompt = image_prompt(&prompt, &path, &separator);
                         let (caption, error) = match caption_image(&config, &path, &prompt, &params)
                         {
-                            Ok(caption) => (Some(caption), None),
+                            Ok(caption) => (
+                                Some(finish_caption(
+                                    &path,
+                                    caption,
+                                    params.keep_thinking && !params.disable_thinking,
+                                    false,
+                                )),
+                                None,
+                            ),
                             Err(error) => (None, Some(error.to_string())),
                         };
                         let _ = sender.send(CaptionResult {

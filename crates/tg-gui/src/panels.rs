@@ -540,6 +540,22 @@ fn generation_grid(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     ui.end_row();
     hint_label(
         ui,
+        "Thinking",
+        "For reasoning models (Qwen3.x and similar) that emit <think>…</think> before the answer.",
+    );
+    ui.vertical(|ui| {
+        ui.checkbox(&mut app.disable_thinking, "Disable thinking")
+            .on_hover_text("Ask the model to skip its reasoning: faster, and nothing to clean up.");
+        ui.add_enabled_ui(!app.disable_thinking, |ui| {
+            ui.checkbox(&mut app.keep_thinking, "Save reasoning to .think.txt")
+                .on_hover_text(
+                    "Write the model's <think> reasoning to <image>.think.txt next to each image. The caption itself stays clean.",
+                );
+        });
+    });
+    ui.end_row();
+    hint_label(
+        ui,
         "Skip tagged images",
         "Leave images that already have tags untouched.",
     );

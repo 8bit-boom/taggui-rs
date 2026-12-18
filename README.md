@@ -154,3 +154,9 @@ Verbosity is controlled with `TAGGUI_LOG` (or `RUST_LOG`), e.g.
 `TAGGUI_LOG=debug` or `TAGGUI_LOG=info,tg_caption=trace`. The default is
 `info`, with the GUI and network crates at `warn`.
 
+
+### Reasoning models
+
+For models that think before answering (Qwen3.x and similar) the Auto-Captioner has a **Thinking** row:
+*Disable thinking* skips the reasoning, and *Save reasoning to .think.txt* writes the `<think>` text
+to `<image>.think.txt` beside each image while the caption itself stays clean.
