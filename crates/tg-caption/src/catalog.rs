@@ -342,11 +342,20 @@ pub fn pick_files(kind: ModelKind, files: &[String]) -> Vec<String> {
             // Not standalone models: importance matrices and the speculative
             // decoding drafters published next to some repos' weights.
             let is_auxiliary = |f: &str| {
-                let file_name = f.rsplit('/').next().unwrap_or(f).to_lowercase();
+                let lower = f.to_lowercase();
+                let mut parts: Vec<&str> = lower.split('/').collect();
+                let file_name = parts.pop().unwrap_or_default();
+                // A drafter is marked by a leading "mtp-" style prefix on the
+                // file, or by living in a folder of that name - not by the
+                // word appearing inside a model's own name (e.g. a repo
+                // called "...-MAX-MTP-GGUF" whose weights are real models).
                 ["imatrix", "mtp", "dflash", "dspark", "draft"]
                     .iter()
                     .any(|marker| {
-                        file_name.starts_with(marker) || file_name.contains(&format!("-{marker}"))
+                        let prefixed = file_name.strip_prefix(marker).is_some_and(|rest| {
+                            rest.is_empty() || rest.starts_with(['-', '_', '.'])
+                        });
+                        prefixed || parts.iter().any(|dir| dir == marker)
                     })
             };
             let mut models: Vec<&String> = ggufs
@@ -379,6 +388,10 @@ pub fn pick_files(kind: ModelKind, files: &[String]) -> Vec<String> {
                 } else {
                     picked.push((*first).clone());
                 }
+            }
+            if picked.is_empty() {
+                // Only projectors / drafters here: nothing usable as the model.
+                return picked;
             }
             let mut projectors: Vec<&String> = ggufs
                 .iter()
@@ -491,6 +504,27 @@ mod tests {
             find_projector(&model).unwrap(),
             model_dir.join("m.mmproj-f16.gguf")
         );
+    }
+
+    #[test]
+    fn model_names_containing_mtp_are_not_mistaken_for_drafters() {
+        let files = names(&[
+            "Qwen3.8-27B-MAX-MTP-Q4_K_M.gguf",
+            "Qwen3.8-27B-MAX-MTP-Q8_0.gguf",
+            "mmproj-BF16.gguf",
+            "mtp-Qwen3.8-27B-Q4_0.gguf",
+            "MTP/other-Q4_K_M.gguf",
+        ]);
+        assert_eq!(
+            pick_files(ModelKind::Gguf, &files),
+            ["Qwen3.8-27B-MAX-MTP-Q4_K_M.gguf", "mmproj-BF16.gguf"]
+        );
+    }
+
+    #[test]
+    fn a_projector_alone_is_never_picked_as_the_model() {
+        let files = names(&["mmproj-BF16.gguf", "mtp-x-Q4_0.gguf"]);
+        assert!(pick_files(ModelKind::Gguf, &files).is_empty());
     }
 
     #[test]

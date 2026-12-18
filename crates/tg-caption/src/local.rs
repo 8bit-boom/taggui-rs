@@ -641,6 +641,15 @@ pub fn release_cached_model() {
 }
 
 unsafe fn load_model(config: &LocalModelConfig) -> Result<LoadedModel, String> {
+    // An image projector chosen as the main model is a common mix-up (the
+    // two files sit side by side); say so instead of a cryptic engine error.
+    if crate::catalog::gguf_architecture(&config.model_path).as_deref() == Some("clip") {
+        return Err(format!(
+            "{} is an image projector (mmproj), not a model. Choose the main model .gguf in \
+             \"Model GGUF\" and put this file in \"mmproj GGUF\".",
+            config.model_path.display()
+        ));
+    }
     let model_path = cstring(&config.model_path)?;
     let mut model_params = sys::llama_model_default_params();
     model_params.n_gpu_layers = config.n_gpu_layers;
