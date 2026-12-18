@@ -1,12 +1,55 @@
 //! Settings and command-line construction for launching a local
 //! `vllm serve` process from the app (the process handling lives in the
-//! GUI). Pure so it can be unit-tested.
+//! GUI). Pure so it can be unit-tested. Also builds `llama-server`
+//! (llama.cpp) command lines, which serve the same OpenAI-compatible API
+//! and run GGUF models the bundled engine is too old for (e.g. Inkling 2).
 
 use serde::{Deserialize, Serialize};
+
+/// Which server program the launcher starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerKind {
+    #[default]
+    Vllm,
+    /// llama.cpp's `llama-server`.
+    Llama,
+}
+
+impl ServerKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Vllm => "vLLM",
+            Self::Llama => "llama-server (llama.cpp)",
+        }
+    }
+
+    /// Short name for messages.
+    pub fn short(self) -> &'static str {
+        match self {
+            Self::Vllm => "vLLM",
+            Self::Llama => "llama-server",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VllmSettings {
+    /// vLLM or llama-server.
+    pub kind: ServerKind,
+    /// llama-server launcher, split on whitespace (`llama-server`, or
+    /// e.g. `wsl llama-server`).
+    pub llama_command: String,
+    /// llama-server model: a Hugging Face `owner/repo[:quant]` (downloaded
+    /// by llama-server itself, projector included) or a path to a `.gguf`.
+    pub llama_model: String,
+    /// llama-server `--mmproj` (only with a `.gguf` path model).
+    pub llama_mmproj: String,
+    /// llama-server `-ngl`; 999 = offload everything.
+    pub llama_gpu_layers: i32,
+    /// llama-server `-c` context size; 0 = the model's default.
+    pub llama_ctx: u32,
     /// Launcher, split on whitespace: `vllm`, or e.g. `wsl vllm` /
     /// `python -m vllm.entrypoints.openai.api_server` style prefixes.
     pub command: String,
@@ -30,6 +73,12 @@ pub struct VllmSettings {
 impl Default for VllmSettings {
     fn default() -> Self {
         Self {
+            kind: ServerKind::Vllm,
+            llama_command: String::from("llama-server"),
+            llama_model: String::new(),
+            llama_mmproj: String::new(),
+            llama_gpu_layers: 999,
+            llama_ctx: 8192,
             command: String::from("vllm"),
             model: String::new(),
             port: 8000,
@@ -86,6 +135,9 @@ impl VllmSettings {
     /// `(program, args)` for `<command> serve <model> ...`. Errors with a
     /// message the UI can show.
     pub fn build_command(&self) -> Result<(String, Vec<String>), String> {
+        if self.kind == ServerKind::Llama {
+            return self.build_llama_command();
+        }
         let mut launcher = split_args(&self.command);
         if launcher.is_empty() {
             return Err("Set the vLLM launcher command (e.g. `vllm`).".into());
@@ -119,6 +171,46 @@ impl VllmSettings {
                 "--served-model-name".into(),
                 self.served_model_name.trim().to_owned(),
             ]);
+        }
+        args.extend(split_args(&self.extra_args));
+        Ok((program, args))
+    }
+
+    /// `(program, args)` for `llama-server`.
+    fn build_llama_command(&self) -> Result<(String, Vec<String>), String> {
+        let mut launcher = split_args(&self.llama_command);
+        if launcher.is_empty() {
+            return Err("Set the llama-server launcher command (e.g. `llama-server`).".into());
+        }
+        let model = self.llama_model.trim();
+        if model.is_empty() {
+            return Err(
+                "Set the model: a Hugging Face repo such as ggml-org/Inkling-2-Mini-GGUF:IQ4_NL, \
+                 or the path to a .gguf file."
+                    .into(),
+            );
+        }
+        let program = launcher.remove(0);
+        let mut args = launcher;
+        if model.to_lowercase().ends_with(".gguf") {
+            args.extend(["-m".into(), model.to_owned()]);
+            if !self.llama_mmproj.trim().is_empty() {
+                args.extend(["--mmproj".into(), self.llama_mmproj.trim().to_owned()]);
+            }
+        } else {
+            args.extend(["-hf".into(), model.to_owned()]);
+        }
+        args.extend(["--host".into(), "127.0.0.1".into()]);
+        args.extend(["--port".into(), self.port.to_string()]);
+        args.extend(["-ngl".into(), self.llama_gpu_layers.to_string()]);
+        if self.llama_ctx > 0 {
+            args.extend(["-c".into(), self.llama_ctx.to_string()]);
+        }
+        if !self.api_key.trim().is_empty() {
+            args.extend(["--api-key".into(), self.api_key.trim().to_owned()]);
+        }
+        if !self.served_model_name.trim().is_empty() {
+            args.extend(["--alias".into(), self.served_model_name.trim().to_owned()]);
         }
         args.extend(split_args(&self.extra_args));
         Ok((program, args))
@@ -182,6 +274,76 @@ mod tests {
             ]
         );
         assert_eq!(settings.base_url(), "http://127.0.0.1:8000/v1");
+    }
+
+    #[test]
+    fn builds_llama_server_command_for_repo_and_file() {
+        let repo = VllmSettings {
+            kind: ServerKind::Llama,
+            llama_model: "ggml-org/Inkling-2-Mini-GGUF:IQ4_NL".into(),
+            port: 8080,
+            llama_ctx: 16384,
+            api_key: "k".into(),
+            served_model_name: "inkling".into(),
+            extra_args: "--jinja".into(),
+            ..Default::default()
+        };
+        let (program, args) = repo.build_command().unwrap();
+        assert_eq!(program, "llama-server");
+        assert_eq!(
+            args,
+            [
+                "-hf",
+                "ggml-org/Inkling-2-Mini-GGUF:IQ4_NL",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8080",
+                "-ngl",
+                "999",
+                "-c",
+                "16384",
+                "--api-key",
+                "k",
+                "--alias",
+                "inkling",
+                "--jinja",
+            ]
+        );
+        let file = VllmSettings {
+            kind: ServerKind::Llama,
+            llama_command: "wsl llama-server".into(),
+            llama_model: "/m/Model.Q4_K_M.GGUF".into(),
+            llama_mmproj: "/m/mmproj.gguf".into(),
+            llama_ctx: 0,
+            ..Default::default()
+        };
+        let (program, args) = file.build_command().unwrap();
+        assert_eq!(program, "wsl");
+        assert_eq!(
+            &args[..5],
+            [
+                "llama-server",
+                "-m",
+                "/m/Model.Q4_K_M.GGUF",
+                "--mmproj",
+                "/m/mmproj.gguf"
+            ]
+        );
+        assert!(!args.contains(&"-c".to_string()));
+        assert!(VllmSettings {
+            kind: ServerKind::Llama,
+            ..Default::default()
+        }
+        .build_command()
+        .is_err());
+    }
+
+    #[test]
+    fn old_settings_files_default_to_vllm() {
+        let parsed: VllmSettings = toml::from_str("command = \"vllm\"\nmodel = \"m\"\n").unwrap();
+        assert_eq!(parsed.kind, ServerKind::Vllm);
+        assert_eq!(parsed.llama_gpu_layers, 999);
     }
 
     #[test]

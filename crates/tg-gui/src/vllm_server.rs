@@ -13,6 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use tg_caption::client::EndpointConfig;
+use tg_core::vllm::ServerKind;
 
 use crate::app::TagGuiApp;
 
@@ -105,7 +106,7 @@ pub fn start(app: &mut TagGuiApp) {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    tracing::info!(%program, ?args, "starting vllm server");
+    tracing::info!(%program, ?args, kind = settings.kind.short(), "starting server");
     match command.spawn() {
         Ok(mut child) => {
             if let Some(out) = child.stdout.take() {
@@ -137,10 +138,16 @@ pub fn start(app: &mut TagGuiApp) {
             });
         }
         Err(error) => {
-            tracing::error!(%program, %error, "could not start vllm");
-            app.vllm.status = Status::Failed(format!(
-                "Could not start `{program}`: {error}. Is vLLM installed (Linux/WSL2/Docker)?"
-            ));
+            tracing::error!(%program, %error, "could not start the server");
+            let hint = match settings.kind {
+                tg_core::vllm::ServerKind::Vllm => "Is vLLM installed (Linux/WSL2/Docker)?",
+                tg_core::vllm::ServerKind::Llama => {
+                    "Is llama.cpp installed (download llama-server from the llama.cpp \
+                     releases and put it on PATH, or enter its full path as the launcher)?"
+                }
+            };
+            app.vllm.status =
+                Status::Failed(format!("Could not start `{program}`: {error}. {hint}"));
         }
     }
 }
@@ -152,7 +159,10 @@ pub fn poll(app: &mut TagGuiApp) {
             app.vllm.child = None;
             app.vllm.probe_cancel.store(true, Ordering::Relaxed);
             app.vllm.ready_rx = None;
-            app.vllm.status = Status::Failed(format!("vLLM exited ({status}). See the log."));
+            app.vllm.status = Status::Failed(format!(
+                "{} exited ({status}). See the log.",
+                app.settings.vllm.kind.short()
+            ));
         }
     }
     let ready = app
@@ -171,62 +181,38 @@ pub fn poll(app: &mut TagGuiApp) {
         } else {
             settings.served_model_name.trim().to_owned()
         };
-        app.log("vLLM server is ready; Remote API settings filled in.");
+        app.log(format!(
+            "{} is ready; Remote API settings filled in.",
+            settings.kind.short()
+        ));
     }
 }
 
 /// UI: collapsible launcher under the Remote API settings.
 pub fn panel(ui: &mut egui::Ui, app: &mut TagGuiApp) {
-    egui::CollapsingHeader::new("Launch vLLM server")
+    egui::CollapsingHeader::new("Launch local server (vLLM / llama-server)")
         .default_open(false)
         .show(ui, |ui| {
             let running = app.vllm.is_running();
+            let local_model = app.local_model_path.clone();
+            let local_mmproj = app.local_mmproj_path.clone();
             ui.add_enabled_ui(!running, |ui| {
                 let v = &mut app.settings.vllm;
-                egui::Grid::new("vllm_settings")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        ui.label("Launcher");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut v.command)
-                                .hint_text("vllm  (or: wsl vllm)"),
-                        );
-                        ui.end_row();
-                        ui.label("Model");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut v.model)
-                                .hint_text("Qwen/Qwen3-VL-8B-Instruct or a path"),
-                        );
-                        ui.end_row();
-                        ui.label("Port");
-                        ui.add(egui::DragValue::new(&mut v.port).range(1..=65535));
-                        ui.end_row();
-                        ui.label("GPU memory use");
-                        ui.add(
-                            egui::DragValue::new(&mut v.gpu_memory_utilization)
-                                .range(0.1..=1.0)
-                                .speed(0.01),
-                        );
-                        ui.end_row();
-                        ui.label("Max model length (0 = auto)");
-                        ui.add(egui::DragValue::new(&mut v.max_model_len).range(0..=1_000_000));
-                        ui.end_row();
-                        ui.label("Tensor parallel size");
-                        ui.add(egui::DragValue::new(&mut v.tensor_parallel_size).range(1..=16));
-                        ui.end_row();
-                        ui.label("Served model name");
-                        ui.text_edit_singleline(&mut v.served_model_name);
-                        ui.end_row();
-                        ui.label("API key (optional)");
-                        ui.add(egui::TextEdit::singleline(&mut v.api_key).password(true));
-                        ui.end_row();
-                        ui.label("Extra arguments");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut v.extra_args)
-                                .hint_text("--dtype bfloat16 --enforce-eager"),
-                        );
-                        ui.end_row();
-                    });
+                ui.horizontal(|ui| {
+                    ui.label("Server");
+                    egui::ComboBox::from_id_salt("server_kind")
+                        .selected_text(v.kind.label())
+                        .show_ui(ui, |ui| {
+                            for kind in [ServerKind::Vllm, ServerKind::Llama] {
+                                ui.selectable_value(&mut v.kind, kind, kind.label());
+                            }
+                        });
+                });
+                if v.kind == ServerKind::Llama {
+                    llama_settings(ui, v, &local_model, &local_mmproj);
+                } else {
+                    vllm_settings(ui, v);
+                }
             });
             ui.horizontal(|ui| {
                 if running {
@@ -250,11 +236,19 @@ pub fn panel(ui: &mut egui::Ui, app: &mut TagGuiApp) {
                     }
                 };
             });
-            ui.small(
-                "vLLM is not bundled: install it (Linux, WSL2 or Docker) or use a \
-                 launcher such as `wsl vllm`. When the server is ready the Remote API \
-                 URL, key and model are filled in.",
-            );
+            ui.small(match app.settings.vllm.kind {
+                ServerKind::Vllm => {
+                    "vLLM is not bundled: install it (Linux, WSL2 or Docker) or use a \
+                     launcher such as `wsl vllm`. When the server is ready the Remote API \
+                     URL, key and model are filled in."
+                }
+                ServerKind::Llama => {
+                    "llama-server is not bundled: get it from the llama.cpp releases \
+                     (a recent build supports the newest model families, e.g. Inkling 2). \
+                     A Hugging Face model is downloaded by llama-server on first start. \
+                     When it is ready the Remote API URL, key and model are filled in."
+                }
+            });
             let lines: Vec<String> = app
                 .vllm
                 .log
@@ -280,6 +274,129 @@ pub fn panel(ui: &mut egui::Ui, app: &mut TagGuiApp) {
         });
 }
 
+/// vLLM launcher fields.
+fn vllm_settings(ui: &mut egui::Ui, v: &mut tg_core::vllm::VllmSettings) {
+    egui::Grid::new("vllm_settings")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Launcher");
+            ui.add(egui::TextEdit::singleline(&mut v.command).hint_text("vllm  (or: wsl vllm)"));
+            ui.end_row();
+            ui.label("Model");
+            ui.add(
+                egui::TextEdit::singleline(&mut v.model)
+                    .hint_text("Qwen/Qwen3-VL-8B-Instruct or a path"),
+            );
+            ui.end_row();
+            ui.label("Port");
+            ui.add(egui::DragValue::new(&mut v.port).range(1..=65535));
+            ui.end_row();
+            ui.label("GPU memory use");
+            ui.add(
+                egui::DragValue::new(&mut v.gpu_memory_utilization)
+                    .range(0.1..=1.0)
+                    .speed(0.01),
+            );
+            ui.end_row();
+            ui.label("Max model length (0 = auto)");
+            ui.add(egui::DragValue::new(&mut v.max_model_len).range(0..=1_000_000));
+            ui.end_row();
+            ui.label("Tensor parallel size");
+            ui.add(egui::DragValue::new(&mut v.tensor_parallel_size).range(1..=16));
+            ui.end_row();
+            ui.label("Served model name");
+            ui.text_edit_singleline(&mut v.served_model_name);
+            ui.end_row();
+            ui.label("API key (optional)");
+            ui.add(egui::TextEdit::singleline(&mut v.api_key).password(true));
+            ui.end_row();
+            ui.label("Extra arguments");
+            ui.add(
+                egui::TextEdit::singleline(&mut v.extra_args)
+                    .hint_text("--dtype bfloat16 --enforce-eager"),
+            );
+            ui.end_row();
+        });
+}
+
+/// llama-server launcher fields.
+fn llama_settings(
+    ui: &mut egui::Ui,
+    v: &mut tg_core::vllm::VllmSettings,
+    local_model: &str,
+    local_mmproj: &str,
+) {
+    egui::Grid::new("llama_settings")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Launcher");
+            ui.add(
+                egui::TextEdit::singleline(&mut v.llama_command)
+                    .hint_text("llama-server  (or: wsl llama-server, or a full path)"),
+            );
+            ui.end_row();
+            ui.label("Model");
+            ui.add(
+                egui::TextEdit::singleline(&mut v.llama_model)
+                    .hint_text("ggml-org/Inkling-2-Mini-GGUF:IQ4_NL or a .gguf path"),
+            );
+            ui.end_row();
+            ui.label("mmproj (.gguf path)");
+            ui.add(
+                egui::TextEdit::singleline(&mut v.llama_mmproj)
+                    .hint_text("only with a .gguf path model"),
+            );
+            ui.end_row();
+            ui.label("Port");
+            ui.add(egui::DragValue::new(&mut v.port).range(1..=65535));
+            ui.end_row();
+            ui.label("GPU layers");
+            ui.add(egui::DragValue::new(&mut v.llama_gpu_layers).range(0..=999));
+            ui.end_row();
+            ui.label("Context size (0 = model default)");
+            ui.add(egui::DragValue::new(&mut v.llama_ctx).range(0..=1_048_576));
+            ui.end_row();
+            ui.label("Served model name");
+            ui.text_edit_singleline(&mut v.served_model_name);
+            ui.end_row();
+            ui.label("API key (optional)");
+            ui.add(egui::TextEdit::singleline(&mut v.api_key).password(true));
+            ui.end_row();
+            ui.label("Extra arguments");
+            ui.add(egui::TextEdit::singleline(&mut v.extra_args).hint_text("--jinja -fa on"));
+            ui.end_row();
+        });
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(
+                !local_model.trim().is_empty(),
+                egui::Button::new("Use the selected local model"),
+            )
+            .on_hover_text("Fill Model and mmproj from the Local GGUF panel")
+            .clicked()
+        {
+            v.llama_model = local_model.to_owned();
+            v.llama_mmproj = local_mmproj.to_owned();
+        }
+        if ui
+            .button("Inkling 2 Mini")
+            .on_hover_text("ggml-org/Inkling-2-Mini-GGUF:IQ4_NL (downloaded by llama-server)")
+            .clicked()
+        {
+            v.llama_model = "ggml-org/Inkling-2-Mini-GGUF:IQ4_NL".to_owned();
+            v.llama_mmproj.clear();
+        }
+        if ui
+            .button("Qwen3.8 27B")
+            .on_hover_text("ggml-org/Qwen3.8-27B-GGUF:Q4_K_M (downloaded by llama-server)")
+            .clicked()
+        {
+            v.llama_model = "ggml-org/Qwen3.8-27B-GGUF:Q4_K_M".to_owned();
+            v.llama_mmproj.clear();
+        }
+    });
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -302,6 +419,25 @@ mod tests {
         let mut app = app_with_command("vllm", "");
         start(&mut app);
         assert!(matches!(app.vllm.status, Status::Failed(_)));
+    }
+
+    #[test]
+    fn llama_kind_reports_a_llama_specific_failure() {
+        let mut app = TagGuiApp::new(Settings::default());
+        app.settings.vllm.kind = ServerKind::Llama;
+        app.settings.vllm.llama_command = "definitely-not-a-real-binary-xyz".into();
+        app.settings.vllm.llama_model = "ggml-org/Inkling-2-Mini-GGUF:IQ4_NL".into();
+        start(&mut app);
+        match &app.vllm.status {
+            Status::Failed(message) => assert!(message.contains("llama.cpp"), "{message}"),
+            other => panic!("expected failure, got {other:?}"),
+        }
+        let log = app.vllm.log.lock().unwrap();
+        assert!(
+            log[0].contains("-hf ggml-org/Inkling-2-Mini-GGUF:IQ4_NL"),
+            "{:?}",
+            log[0]
+        );
     }
 
     #[test]
