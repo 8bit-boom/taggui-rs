@@ -408,6 +408,7 @@ pub fn capture_caption_settings(app: &crate::app::TagGuiApp) -> CaptionSettings 
         repetition_penalty: app.repetition_penalty,
         min_new_tokens: app.min_new_tokens,
         disable_thinking: app.disable_thinking,
+        keep_thinking: app.keep_thinking,
         local_model_path: app.local_model_path.clone(),
         local_mmproj_path: app.local_mmproj_path.clone(),
         local_gpu_layers: app.local_gpu_layers,
@@ -476,6 +477,7 @@ pub fn apply_caption_settings(app: &mut crate::app::TagGuiApp, saved: &CaptionSe
     app.repetition_penalty = saved.repetition_penalty;
     app.min_new_tokens = saved.min_new_tokens;
     app.disable_thinking = saved.disable_thinking;
+    app.keep_thinking = saved.keep_thinking;
     app.local_model_path = saved.local_model_path.clone();
     app.local_mmproj_path = saved.local_mmproj_path.clone();
     app.local_gpu_layers = saved.local_gpu_layers;

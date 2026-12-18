@@ -65,6 +65,7 @@ pub fn spawn_caption_run(
         repetition_penalty: settings.repetition_penalty,
         min_new_tokens: settings.min_new_tokens,
         disable_thinking: settings.disable_thinking,
+        keep_thinking: settings.keep_thinking,
     };
     let targets = options.targets;
     let mut log_lines = Vec::new();

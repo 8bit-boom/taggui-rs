@@ -108,6 +108,10 @@ pub struct GenerationParams {
     /// local backend.
     #[serde(default)]
     pub disable_thinking: bool,
+    /// Keep the model's `<think>...</think>` reasoning in the caption
+    /// instead of stripping it.
+    #[serde(default)]
+    pub keep_thinking: bool,
 }
 
 fn default_true() -> bool {
@@ -129,6 +133,7 @@ impl Default for GenerationParams {
             repetition_penalty: 1.0,
             min_new_tokens: 1,
             disable_thinking: false,
+            keep_thinking: false,
         }
     }
 }
@@ -178,6 +183,10 @@ struct ChatRequest<'a> {
     /// Python sends `min_tokens` only when `min_new_tokens > 1`.
     #[serde(skip_serializing_if = "Option::is_none")]
     min_tokens: Option<u32>,
+    /// `{"enable_thinking": false}` for thinking models (Qwen3.x): honoured
+    /// by vLLM and llama-server (`--jinja`); omitted unless thinking is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_template_kwargs: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -214,6 +223,10 @@ struct ChatChoice {
 #[derive(Debug, Deserialize, Serialize)]
 struct ChatAnswer {
     content: Option<String>,
+    /// Servers that parse reasoning out of the text (vLLM, llama-server
+    /// with `--reasoning-format`) return it here.
+    #[serde(default, alias = "reasoning")]
+    reasoning_content: Option<String>,
 }
 
 /// Caption one image. `prompt` is the full user prompt (already combined
@@ -256,6 +269,9 @@ pub fn caption_image(
         top_k: params.top_k,
         repetition_penalty: params.repetition_penalty,
         min_tokens: (params.min_new_tokens > 1).then_some(params.min_new_tokens),
+        chat_template_kwargs: params
+            .disable_thinking
+            .then(|| serde_json::json!({ "enable_thinking": false })),
     };
     let url = format!("{base}/chat/completions");
     let mut request = reqwest::blocking::Client::new()
@@ -275,14 +291,40 @@ pub fn caption_image(
     let body: ChatResponse = response
         .json()
         .map_err(|source| CaptionError::UnexpectedResponse(source.to_string()))?;
-    let content = body
-        .choices
-        .first()
-        .and_then(|choice| choice.message.content.clone())
+    let message = body.choices.first().map(|choice| &choice.message);
+    let content = message
+        .and_then(|message| message.content.clone())
         .ok_or_else(|| {
             CaptionError::UnexpectedResponse(serde_json::to_string(&body).unwrap_or_default())
         })?;
+    if params.keep_thinking {
+        let reasoning = message
+            .and_then(|message| message.reasoning_content.as_deref())
+            .filter(|reasoning| !reasoning.trim().is_empty());
+        return Ok(match reasoning {
+            Some(reasoning) if !content.contains("</think>") => {
+                format!(
+                    "<think>\n{}\n</think>\n\n{}",
+                    reasoning.trim(),
+                    content.trim()
+                )
+            }
+            _ => with_think_open(&content),
+        });
+    }
     Ok(strip_think_block(&content))
+}
+
+/// Make a kept reasoning block well-formed: chat templates often force the
+/// opening `<think>` into the prompt, so the reply starts mid-reasoning and
+/// only contains the closing tag.
+pub fn with_think_open(text: &str) -> String {
+    let text = text.trim();
+    if text.contains("</think>") && !text.trim_start().starts_with("<think>") {
+        format!("<think>\n{text}")
+    } else {
+        text.to_owned()
+    }
 }
 
 /// One text-only chat turn against the endpoint, greedy and capped - the
@@ -342,6 +384,19 @@ pub fn chat_text(config: &EndpointConfig, prompt: &str) -> Result<String, Captio
 mod tests {
     use super::*;
     use crate::prompt_templates;
+
+    #[test]
+    fn kept_reasoning_gets_its_opening_tag() {
+        assert_eq!(
+            with_think_open("hm</think>\n\na cat"),
+            "<think>\nhm</think>\n\na cat"
+        );
+        assert_eq!(
+            with_think_open("<think>hm</think>a cat"),
+            "<think>hm</think>a cat"
+        );
+        assert_eq!(with_think_open("a cat"), "a cat");
+    }
 
     #[test]
     fn think_blocks_are_stripped() {

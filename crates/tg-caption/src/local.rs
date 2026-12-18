@@ -174,6 +174,19 @@ unsafe fn format_chat(model: *const sys::llama_model, user_text: &str) -> String
     String::from_utf8_lossy(&buffer).into_owned()
 }
 
+/// Whether the model's chat template knows about thinking (Qwen3.x
+/// templates do; they end the generation prompt with an open `<think>`).
+///
+/// # Safety
+/// `model` must be a valid loaded model.
+unsafe fn template_supports_thinking(model: *const sys::llama_model) -> bool {
+    let template = sys::llama_model_chat_template(model, std::ptr::null());
+    !template.is_null()
+        && std::ffi::CStr::from_ptr(template)
+            .to_string_lossy()
+            .contains("<think>")
+}
+
 /// Decode one token to its text bytes (byte-level BPE `Ġ`/`Ċ` markers
 /// become real spaces/newlines; special tokens render as nothing).
 ///
@@ -230,10 +243,15 @@ impl Utf8Stream {
     }
 }
 
+/// Collapse all whitespace/newlines to single spaces: a tag must stay on
+/// one line of the sidecar file.
+fn flatten_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Tidy a generated caption for use as a tag: drop trailing markdown
 /// "notes" sections some models append (`**Tags:** ...`, `[](end)`, `---`)
-/// and collapse all whitespace/newlines to single spaces, since a tag must
-/// stay on one line of the sidecar file.
+/// and flatten whitespace.
 fn clean_caption(text: &str) -> String {
     let mut kept = Vec::new();
     for line in text.lines() {
@@ -245,10 +263,7 @@ fn clean_caption(text: &str) -> String {
         }
         kept.push(line);
     }
-    kept.join(" ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    flatten_whitespace(&kept.join(" "))
 }
 
 /// Decode an image into opaque-composited RGB8 bytes.
@@ -383,7 +398,19 @@ unsafe fn caption_single(
         } else {
             format!("{MEDIA_MARKER}\n{prompt}")
         };
-        let full_prompt = format_chat(model, &user_text);
+        let mut full_prompt = format_chat(model, &user_text);
+        // Thinking models: mirror the template's `enable_thinking` switch. An
+        // open `<think>` lets the model reason first; an already-closed empty
+        // block makes it answer directly.
+        let thinking_models = template_supports_thinking(model);
+        let injected_open = thinking_models && !params.disable_thinking;
+        if thinking_models {
+            full_prompt.push_str(if params.disable_thinking {
+                "<think>\n\n</think>\n\n"
+            } else {
+                "<think>\n"
+            });
+        }
         let prompt_c = CString::new(full_prompt).map_err(|_| LocalError::Tokenize(0))?;
         let text_len = prompt_c.as_bytes().len();
 
@@ -532,6 +559,17 @@ unsafe fn caption_single(
             let _ = n_past;
         }
         sys::llama_sampler_free(sampler);
+        if params.keep_thinking && !params.disable_thinking {
+            // The opening tag was part of our prompt, not the model's output.
+            let full = if injected_open {
+                format!("<think>\n{output}")
+            } else {
+                output
+            };
+            // Reasoning often has lines starting with `**` (bold step titles),
+            // so only flatten whitespace here; do not cut at markdown notes.
+            return Ok(flatten_whitespace(&crate::client::with_think_open(&full)));
+        }
         Ok(clean_caption(&strip_think_block(&output)))
     })();
     sys::mtmd_bitmap_free(bitmap);

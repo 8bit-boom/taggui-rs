@@ -124,6 +124,7 @@ pub struct TagGuiApp {
     pub repetition_penalty: f64,
     pub min_new_tokens: u32,
     pub disable_thinking: bool,
+    pub keep_thinking: bool,
     /// Selected index in the generation/load preset pickers.
     pub generation_preset_index: usize,
     pub load_preset_index: usize,
@@ -260,6 +261,7 @@ impl TagGuiApp {
             repetition_penalty: seed_repetition_penalty,
             min_new_tokens: 1,
             disable_thinking: false,
+            keep_thinking: false,
             generation_preset_index: 0,
             load_preset_index: 0,
             caption_results: caption_rx,
