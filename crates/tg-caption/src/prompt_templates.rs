@@ -2,6 +2,9 @@
 //! app's `prompt_templates.py` - do not edit by hand;
 //! regenerate instead. The Python file is the source of
 //! truth for template wording and rationale.
+//!
+//! Rust-side addition (re-apply after regenerating): the "Gemma 4" and
+//! "Inkling 2 Mini" captioners below.
 
 use std::collections::HashMap;
 
@@ -19,7 +22,14 @@ pub const MODELS: [&str; 6] = [
 ];
 
 /// `PROMPT_TEMPLATE_CAPTIONERS`
-pub const CAPTIONERS: [&str; 4] = ["(none)", "Qwen3-VL", "Qwen3.5", "JoyCaption"];
+pub const CAPTIONERS: [&str; 6] = [
+    "(none)",
+    "Qwen3-VL",
+    "Qwen3.5",
+    "JoyCaption",
+    "Gemma 4",
+    "Inkling 2 Mini",
+];
 
 /// `CAPTIONER_PROMPT_SUFFIXES`, keyed by captioner name
 /// (empty string for "(none)").
@@ -28,6 +38,8 @@ pub fn captioner_suffix(captioner: &str) -> Option<&'static str> {
         "Qwen3-VL" => Some("Respond with only the final description - no reasoning, <think> block, preamble, or meta-commentary."),
         "Qwen3.5" => Some("Respond with only the final description - no reasoning, <think> block, preamble, or meta-commentary."),
         "JoyCaption" => Some("Respond with only the caption text, in a direct, literal tone - do not moralize, refuse, or add disclaimers."),
+        "Gemma 4" => Some("Respond with only the final description - no preamble, no markdown, no bullet points, and no closing remarks."),
+        "Inkling 2 Mini" => Some("Respond with only the final description - no reasoning, <think> block, preamble, or meta-commentary."),
         _ => None,
     }
 }
@@ -87,4 +99,16 @@ pub fn prompt_template(model: &str, purpose: &str) -> Option<&'static str> {
     templates
         .get(model)
         .and_then(|purposes| purposes.get(purpose).copied())
+}
+
+#[cfg(test)]
+mod captioner_tests {
+    use super::*;
+
+    #[test]
+    fn every_listed_captioner_has_a_suffix_except_none() {
+        for name in CAPTIONERS {
+            assert_eq!(captioner_suffix(name).is_some(), name != "(none)", "{name}");
+        }
+    }
 }

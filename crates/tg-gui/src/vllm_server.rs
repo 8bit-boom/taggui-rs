@@ -403,6 +403,14 @@ fn llama_settings(
             v.llama_mmproj.clear();
         }
         if ui
+            .button("Gemma 4 12B")
+            .on_hover_text("ggml-org/gemma-4-12B-it-GGUF:Q4_0 (downloaded by llama-server)")
+            .clicked()
+        {
+            v.llama_model = "ggml-org/gemma-4-12B-it-GGUF:Q4_0".to_owned();
+            v.llama_mmproj.clear();
+        }
+        if ui
             .button("Qwen3.8 27B")
             .on_hover_text("ggml-org/Qwen3.8-27B-GGUF:Q4_K_M (downloaded by llama-server)")
             .clicked()
