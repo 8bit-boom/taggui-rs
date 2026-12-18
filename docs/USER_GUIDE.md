@@ -341,6 +341,8 @@ template** button:
    | Person | a real or realistic human: age, hair, eyes, skin, build, clothing, pose, setting |
    | Anime character | an anime or illustrated character: hair, eyes, outfit, accessories, pose, background |
    | Creature | non-human beings, described in full (body plan, surface, features) |
+   | Detailed character | long-form character description (five to six paragraphs): overview and gender, head and face, body, clothing and gear layer by layer, pose, setting and lighting. Works for humans, anime and non-human characters |
+   | Detailed creature | long-form creature description (five to seven paragraphs): body plan and scale, head, surface, limbs and tentacles, condition, pose, environment |
    | Cosmic horror | eldritch or cosmic-horror scenes: entity, setting, lighting and mood |
    | Style | content only, with no art-style words, so the style is learned implicitly |
    | Landscape | places |
@@ -349,6 +351,8 @@ template** button:
 3. **Captioner** - the model that will write the caption: Qwen3-VL, Qwen3.5,
    JoyCaption, Gemma 4, or Inkling 2 Mini. It appends one sentence that
    suits that model, for example "respond with only the final description".
+
+The character templates (General, Character, Person, Anime character, Creature and the detailed ones) ask the model to state the character's apparent gender when it has one, and to leave gender out for monsters, aliens and entities that have none. The detailed templates produce 250-400 words, so choosing one raises **Max tokens** to 1024 if it was lower. For SDXL they are a single dense paragraph, because standard SDXL text encoders truncate long captions.
 
 The templates for non-human subjects tell the model to describe what is
 visible literally: name parts by what they look like (tendrils, carapace

@@ -523,6 +523,12 @@ fn prompt_template_picker(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             CAPTIONERS[captioner],
         ) {
             app.caption_prompt = prompt;
+            // The long-form templates write several paragraphs; the usual
+            // 300-token limit would cut them off mid-sentence.
+            if PURPOSES[purpose].starts_with("Detailed") && app.max_tokens < 1024 {
+                app.max_tokens = 1024;
+                app.log("Max tokens raised to 1024 for a detailed template.");
+            }
         }
     }
 }
