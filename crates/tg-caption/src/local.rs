@@ -578,8 +578,156 @@ unsafe fn caption_single(
     result
 }
 
+/// What identifies a loaded model: a different key means a reload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModelKey {
+    model_path: PathBuf,
+    mmproj_path: Option<PathBuf>,
+    n_gpu_layers: i32,
+    n_ctx: u32,
+    n_threads: u32,
+}
+
+impl ModelKey {
+    fn of(config: &LocalModelConfig) -> Self {
+        Self {
+            model_path: config.model_path.clone(),
+            mmproj_path: config.mmproj_path.clone(),
+            n_gpu_layers: config.n_gpu_layers,
+            n_ctx: config.n_ctx,
+            n_threads: config.n_threads,
+        }
+    }
+}
+
+/// A model, its context and (for vision models) its projector.
+struct LoadedModel {
+    key: ModelKey,
+    model: *mut sys::llama_model,
+    lctx: *mut sys::llama_context,
+    mtmd: *mut sys::mtmd_context,
+    n_batch: c_int,
+}
+
+// The raw pointers are only ever used by one captioning run at a time (the
+// cache hands the model out by value), never concurrently.
+unsafe impl Send for LoadedModel {}
+
+impl LoadedModel {
+    unsafe fn free(self) {
+        tracing::info!("local captioning: freeing model");
+        if !self.mtmd.is_null() {
+            sys::mtmd_free(self.mtmd);
+        }
+        sys::llama_free(self.lctx);
+        sys::llama_model_free(self.model);
+        tracing::info!("local captioning: model freed");
+    }
+}
+
+/// The model kept loaded between the steps of a chain.
+static MODEL_CACHE: std::sync::Mutex<Option<LoadedModel>> = std::sync::Mutex::new(None);
+
+/// Free the model kept loaded for chain steps (call when a chain ends or is
+/// canceled, and before loading anything else that needs the memory).
+pub fn release_cached_model() {
+    let cached = MODEL_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if let Some(loaded) = cached {
+        unsafe { loaded.free() };
+    }
+}
+
+unsafe fn load_model(config: &LocalModelConfig) -> Result<LoadedModel, String> {
+    let model_path = cstring(&config.model_path)?;
+    let mut model_params = sys::llama_model_default_params();
+    model_params.n_gpu_layers = config.n_gpu_layers;
+    let model = sys::llama_model_load_from_file(model_path.as_ptr(), model_params);
+    if model.is_null() {
+        let mut detail = config.model_path.display().to_string();
+        if let Some(arch) = crate::catalog::gguf_architecture(&config.model_path) {
+            tracing::error!(architecture = %arch, "model failed to load");
+            detail.push_str(&format!(
+                " (architecture \"{arch}\"). If this is a very new model family, the \
+                 llama.cpp bundled in this build may not support it yet - use the Remote \
+                 API backend with an up-to-date llama-server, or update the app"
+            ));
+        }
+        return Err(LocalError::ModelLoad(detail).to_string());
+    }
+    tracing::info!("local captioning: model weights loaded");
+    let mut ctx_params = sys::llama_context_default_params();
+    // A vision model turns each image into hundreds to thousands of
+    // tokens (dynamic-resolution models like Qwen3-VL), so the context
+    // must hold the image plus prompt plus caption.
+    let n_ctx = if config.mmproj_path.is_some() {
+        config.n_ctx.max(8192)
+    } else {
+        config.n_ctx
+    };
+    ctx_params.n_ctx = n_ctx;
+    ctx_params.n_batch = 512;
+    ctx_params.n_ubatch = 512;
+    // Flash attention: llama.cpp's built-in FA CUDA kernels are the
+    // Rust-stack equivalent of the Python app's SageAttention/
+    // FlashAttention-2 options. With GPU offload we explicitly request it.
+    if config.n_gpu_layers > 0 {
+        ctx_params.flash_attn_type = sys::LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    }
+    if config.n_threads > 0 {
+        ctx_params.n_threads = config.n_threads as i32;
+        ctx_params.n_threads_batch = config.n_threads as i32;
+    }
+    let lctx = sys::llama_init_from_model(model, ctx_params);
+    if lctx.is_null() {
+        sys::llama_model_free(model);
+        return Err(
+            LocalError::ContextLoad("llama_init_from_model returned null".to_owned()).to_string(),
+        );
+    }
+    tracing::info!(n_ctx, "local captioning: context created");
+    let mut mtmd: *mut sys::mtmd_context = std::ptr::null_mut();
+    if let Some(mmproj_path) = &config.mmproj_path {
+        tracing::info!(mmproj = %mmproj_path.display(), "local captioning: loading projector");
+        if let Ok(mmproj_c) = cstring(mmproj_path) {
+            let mut mtmd_params = sys::mtmd_context_params_default();
+            mtmd_params.print_timings = false;
+            mtmd_params.use_gpu = config.n_gpu_layers > 0;
+            // Bound the image token count (Qwen-VL recommends >= 1024
+            // for accuracy) so one big photo cannot overflow the context.
+            mtmd_params.image_min_tokens = 1024;
+            mtmd_params.image_max_tokens = 2048;
+            mtmd = sys::mtmd_init_from_file(mmproj_c.as_ptr(), model, mtmd_params);
+        }
+        if mtmd.is_null() {
+            sys::llama_free(lctx);
+            sys::llama_model_free(model);
+            return Err(LocalError::MmprojLoad(mmproj_path.display().to_string()).to_string());
+        }
+    }
+    if mtmd.is_null() {
+        tracing::warn!(
+            "local captioning: no mmproj (image projector) configured - this model will \
+             see only the text prompt, not the images"
+        );
+    }
+    Ok(LoadedModel {
+        key: ModelKey::of(config),
+        model,
+        lctx,
+        mtmd,
+        n_batch: ctx_params.n_batch as c_int,
+    })
+}
+
 /// Caption a list of images sequentially with one loaded model.
 /// Progress events are streamed through `send`.
+///
+/// With `keep_loaded` the model stays in memory afterwards so the next
+/// chain step can reuse it (same model files and settings); a step with a
+/// different model frees the old one first. Otherwise it is freed here.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 pub fn run_local_captioning(
@@ -588,15 +736,10 @@ pub fn run_local_captioning(
     prompt: &dyn Fn(usize) -> String,
     params: &crate::client::GenerationParams,
     cancel: &AtomicBool,
+    keep_loaded: bool,
     mut send: impl FnMut(LocalProgress),
 ) {
     init_backend();
-    tracing::info!(
-        model = %config.model_path.display(),
-        gpu_layers = config.n_gpu_layers,
-        images = jobs.len(),
-        "local captioning: loading model"
-    );
     let mut fail = |message: String| {
         tracing::error!(%message, "local captioning failed");
         send(LocalProgress {
@@ -606,100 +749,48 @@ pub fn run_local_captioning(
             elapsed_seconds: 0.0,
         });
     };
-    let model_path = match cstring(&config.model_path) {
-        Ok(path) => path,
-        Err(message) => return fail(message),
+    let key = ModelKey::of(config);
+    let cached = MODEL_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    let loaded = match cached {
+        Some(loaded) if loaded.key == key => {
+            tracing::info!("local captioning: reusing the loaded model");
+            loaded
+        }
+        other => {
+            if let Some(old) = other {
+                unsafe { old.free() };
+            }
+            tracing::info!(
+                model = %config.model_path.display(),
+                gpu_layers = config.n_gpu_layers,
+                images = jobs.len(),
+                "local captioning: loading model"
+            );
+            match unsafe { load_model(config) } {
+                Ok(loaded) => loaded,
+                Err(message) => return fail(message),
+            }
+        }
     };
     unsafe {
-        let mut model_params = sys::llama_model_default_params();
-        model_params.n_gpu_layers = config.n_gpu_layers;
-        let model = sys::llama_model_load_from_file(model_path.as_ptr(), model_params);
-        if model.is_null() {
-            let mut detail = config.model_path.display().to_string();
-            if let Some(arch) = crate::catalog::gguf_architecture(&config.model_path) {
-                tracing::error!(architecture = %arch, "model failed to load");
-                detail.push_str(&format!(
-                    " (architecture \"{arch}\"). If this is a very new model family, the \
-                     llama.cpp bundled in this build may not support it yet - use the Remote \
-                     API backend with an up-to-date llama-server, or update the app"
-                ));
-            }
-            return fail(LocalError::ModelLoad(detail).to_string());
-        }
-        tracing::info!("local captioning: model weights loaded");
-        let vocab = sys::llama_model_get_vocab(model);
-        let mut ctx_params = sys::llama_context_default_params();
-        // A vision model turns each image into hundreds to thousands of
-        // tokens (dynamic-resolution models like Qwen3-VL), so the context
-        // must hold the image plus prompt plus caption.
-        let n_ctx = if config.mmproj_path.is_some() {
-            config.n_ctx.max(8192)
-        } else {
-            config.n_ctx
-        };
-        ctx_params.n_ctx = n_ctx;
-        ctx_params.n_batch = 512;
-        ctx_params.n_ubatch = 512;
-        // Flash attention: llama.cpp's built-in FA CUDA kernels are the
-        // Rust-stack equivalent of the Python app's SageAttention/
-        // FlashAttention-2 options. AUTO lets the backend decide, but
-        // with GPU offload we explicitly request it for the speedup.
-        if config.n_gpu_layers > 0 {
-            ctx_params.flash_attn_type = sys::LLAMA_FLASH_ATTN_TYPE_ENABLED;
-        }
-        if config.n_threads > 0 {
-            ctx_params.n_threads = config.n_threads as i32;
-            ctx_params.n_threads_batch = config.n_threads as i32;
-        }
-        let lctx = sys::llama_init_from_model(model, ctx_params);
-        if lctx.is_null() {
-            sys::llama_model_free(model);
-            return fail(
-                LocalError::ContextLoad("llama_init_from_model returned null".to_owned())
-                    .to_string(),
-            );
-        }
-        tracing::info!(n_ctx, "local captioning: context created");
-        let mut mtmd: *mut sys::mtmd_context = std::ptr::null_mut();
-        if let Some(mmproj_path) = &config.mmproj_path {
-            tracing::info!(mmproj = %mmproj_path.display(), "local captioning: loading projector");
-            if let Ok(mmproj_c) = cstring(mmproj_path) {
-                let mut mtmd_params = sys::mtmd_context_params_default();
-                mtmd_params.print_timings = false;
-                mtmd_params.use_gpu = config.n_gpu_layers > 0;
-                // Bound the image token count (Qwen-VL recommends >= 1024
-                // for accuracy) so one big photo cannot overflow the context.
-                mtmd_params.image_min_tokens = 1024;
-                mtmd_params.image_max_tokens = 2048;
-                mtmd = sys::mtmd_init_from_file(mmproj_c.as_ptr(), model, mtmd_params);
-            }
-            if mtmd.is_null() {
-                sys::llama_free(lctx);
-                sys::llama_model_free(model);
-                return fail(LocalError::MmprojLoad(mmproj_path.display().to_string()).to_string());
-            }
-        }
-        let n_batch = ctx_params.n_batch as c_int;
-        if mtmd.is_null() {
-            tracing::warn!(
-                "local captioning: no mmproj (image projector) configured - this model will \
-                 see only the text prompt, not the images"
-            );
-        }
+        let vocab = sys::llama_model_get_vocab(loaded.model);
         tracing::info!("local captioning: ready, starting images");
         for (index, image_path) in jobs {
             tracing::debug!(image = %image_path.display(), "local captioning: image start");
             let started = std::time::Instant::now();
             let (caption, error) = match caption_single(
-                model,
+                loaded.model,
                 vocab,
-                lctx,
-                mtmd,
+                loaded.lctx,
+                loaded.mtmd,
                 &image_path,
                 &prompt(index),
                 params,
                 cancel,
-                n_batch,
+                loaded.n_batch,
             ) {
                 Ok(caption) => (Some(caption), None),
                 Err(error) => (None, Some(error.to_string())),
@@ -714,13 +805,13 @@ pub fn run_local_captioning(
                 break;
             }
         }
-        if !mtmd.is_null() {
-            sys::mtmd_free(mtmd);
-        }
-        tracing::info!("local captioning: freeing model");
-        sys::llama_free(lctx);
-        sys::llama_model_free(model);
-        tracing::info!("local captioning: model freed");
+    }
+    if keep_loaded && !cancel.load(Ordering::Relaxed) {
+        *MODEL_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(loaded);
+    } else {
+        unsafe { loaded.free() };
     }
 }
 
@@ -736,6 +827,9 @@ pub fn chat_local(
     max_tokens: u32,
 ) -> Result<String, LocalError> {
     init_backend();
+    // Make room: a model kept loaded for chain steps would otherwise sit in
+    // memory next to this one.
+    release_cached_model();
     let model_c = cstring(model_path).map_err(|_| LocalError::Tokenize(-1))?;
     unsafe {
         let mut model_params = sys::llama_model_default_params();
@@ -995,5 +1089,28 @@ mod stream_tests {
     fn plain_text_passes_straight_through() {
         let mut stream = Utf8Stream::default();
         assert_eq!(stream.push(b" a girl"), " a girl");
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn model_key_changes_with_anything_that_needs_a_reload() {
+        let base = LocalModelConfig::default();
+        assert_eq!(ModelKey::of(&base), ModelKey::of(&base.clone()));
+        let mut other = base.clone();
+        other.n_gpu_layers += 1;
+        assert_ne!(ModelKey::of(&base), ModelKey::of(&other));
+        let mut other = base.clone();
+        other.mmproj_path = Some(PathBuf::from("mmproj.gguf"));
+        assert_ne!(ModelKey::of(&base), ModelKey::of(&other));
+    }
+
+    #[test]
+    fn releasing_an_empty_cache_is_a_no_op() {
+        release_cached_model();
+        release_cached_model();
     }
 }

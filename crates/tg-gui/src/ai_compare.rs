@@ -195,6 +195,7 @@ fn start_candidate_run(app: &mut TagGuiApp) {
             prompt: None,
             tag_separator: &separator,
             targets,
+            keep_models_loaded: false,
         },
         cancel,
         sender,

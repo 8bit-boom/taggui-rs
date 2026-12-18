@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 
 use tg_caption::client::{caption_image, EndpointConfig, GenerationParams};
 use tg_caption::local::{self, LocalModelConfig};
-use tg_caption::wd_tagger::{WdTagger, WdTaggerSettings};
+use tg_caption::wd_tagger::WdTaggerSettings;
 use tg_core::settings::CaptionSettings;
 
 use crate::app::CaptionResult;
@@ -26,6 +26,9 @@ pub struct RunOptions<'a> {
     /// Joins WD tagger output, like the main app run.
     pub tag_separator: &'a str,
     pub targets: Vec<(usize, PathBuf)>,
+    /// Leave the loaded model in memory afterwards so the next chain step
+    /// can reuse it (the caller releases it when the chain ends).
+    pub keep_models_loaded: bool,
 }
 
 pub struct RunStart {
@@ -152,6 +155,8 @@ pub fn spawn_caption_run(
                 targets.iter().cloned().collect();
             let separator = options.tag_separator.to_owned();
             let keep_thinking = params.keep_thinking && !params.disable_thinking;
+            let keep_models_loaded = options.keep_models_loaded;
+            tg_caption::wd_tagger::release_cached_tagger();
             let paths_for_result = paths.clone();
             vec![std::thread::spawn(move || {
                 if let Some((repo, file, dir)) = projector_download {
@@ -184,6 +189,7 @@ pub fn spawn_caption_run(
                     },
                     &params,
                     &cancel,
+                    keep_models_loaded,
                     |progress| {
                         let caption =
                             match (progress.caption, paths_for_result.get(&progress.index)) {
@@ -220,46 +226,52 @@ pub fn spawn_caption_run(
                     .collect(),
             };
             let separator = options.tag_separator.to_owned();
+            let keep_models_loaded = options.keep_models_loaded;
+            local::release_cached_model();
             vec![std::thread::spawn(move || {
-                let mut tagger = match WdTagger::load(Path::new(&model_path)) {
-                    Ok(tagger) => tagger,
-                    Err(error) => {
-                        let _ = sender.send(CaptionResult {
-                            index: usize::MAX,
-                            caption: None,
-                            error: Some(error.to_string()),
-                            elapsed_seconds: 0.0,
-                        });
-                        return;
-                    }
-                };
-                for (index, path) in targets {
-                    if cancel.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let started = std::time::Instant::now();
-                    let (caption, error) = match tagger.generate_tags(&path, &wd_settings) {
-                        Ok(tags) => (
-                            Some(
-                                tags.iter()
-                                    .map(|(tag, _)| tag.as_str())
-                                    .collect::<Vec<&str>>()
-                                    .join(&separator),
-                            ),
-                            None,
-                        ),
-                        Err(error) => (None, Some(error.to_string())),
-                    };
+                let outcome = tg_caption::wd_tagger::with_cached_tagger(
+                    Path::new(&model_path),
+                    keep_models_loaded,
+                    |tagger| {
+                        for (index, path) in targets {
+                            if cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let started = std::time::Instant::now();
+                            let (caption, error) = match tagger.generate_tags(&path, &wd_settings) {
+                                Ok(tags) => (
+                                    Some(
+                                        tags.iter()
+                                            .map(|(tag, _)| tag.as_str())
+                                            .collect::<Vec<&str>>()
+                                            .join(&separator),
+                                    ),
+                                    None,
+                                ),
+                                Err(error) => (None, Some(error.to_string())),
+                            };
+                            let _ = sender.send(CaptionResult {
+                                index,
+                                caption,
+                                error,
+                                elapsed_seconds: started.elapsed().as_secs_f64(),
+                            });
+                        }
+                    },
+                );
+                if let Err(error) = outcome {
                     let _ = sender.send(CaptionResult {
-                        index,
-                        caption,
-                        error,
-                        elapsed_seconds: started.elapsed().as_secs_f64(),
+                        index: usize::MAX,
+                        caption: None,
+                        error: Some(error.to_string()),
+                        elapsed_seconds: 0.0,
                     });
                 }
             })]
         }
         _ => {
+            local::release_cached_model();
+            tg_caption::wd_tagger::release_cached_tagger();
             let config = EndpointConfig {
                 base_url: settings.api_base_url.clone(),
                 api_key: Some(settings.api_key.clone()),

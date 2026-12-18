@@ -189,6 +189,42 @@ fn shared_environment() -> Result<&'static ort::environment::Environment, WdTagg
         .map_err(|message| WdTaggerError::Model(message.clone()))
 }
 
+/// The tagger kept loaded between chain steps.
+static TAGGER_CACHE: std::sync::Mutex<Option<(std::path::PathBuf, WdTagger)>> =
+    std::sync::Mutex::new(None);
+
+/// Free the tagger kept loaded for chain steps.
+pub fn release_cached_tagger() {
+    *TAGGER_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// Run `work` with the tagger for `model_path`, reusing the one left loaded
+/// by a previous chain step when the path matches. With `keep_loaded` it
+/// stays loaded afterwards; otherwise it is dropped.
+pub fn with_cached_tagger<R>(
+    model_path: &Path,
+    keep_loaded: bool,
+    work: impl FnOnce(&mut WdTagger) -> R,
+) -> Result<R, WdTaggerError> {
+    let mut slot = TAGGER_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut tagger = match slot.take() {
+        Some((path, tagger)) if path == model_path => {
+            tracing::info!("reusing the loaded WD tagger");
+            tagger
+        }
+        _ => WdTagger::load(model_path)?,
+    };
+    let result = work(&mut tagger);
+    if keep_loaded {
+        *slot = Some((model_path.to_path_buf(), tagger));
+    }
+    Ok(result)
+}
+
 /// A ready-to-run WD tagger: ONNX session + parsed tag list.
 pub struct WdTagger {
     session: ort::session::Session,

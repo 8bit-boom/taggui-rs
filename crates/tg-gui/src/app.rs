@@ -1011,6 +1011,7 @@ impl TagGuiApp {
                 prompt: None,
                 tag_separator: &separator,
                 targets,
+                keep_models_loaded: false,
             },
             self.caption_cancel.clone(),
             sender,

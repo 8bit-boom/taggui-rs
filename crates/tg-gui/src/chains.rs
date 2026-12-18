@@ -59,6 +59,10 @@ impl ChainState {
             let _ = handle.join();
         }
         self.receiver = None;
+        // A chain that ends, fails or is canceled frees what its steps kept
+        // loaded between them.
+        tg_caption::local::release_cached_model();
+        tg_caption::wd_tagger::release_cached_tagger();
         self.running = false;
         self.canceling = false;
     }
@@ -202,6 +206,8 @@ fn start_step(app: &mut TagGuiApp) {
             prompt: None,
             tag_separator: &separator,
             targets,
+            // Reuse the loaded model for the next step; the last step frees it.
+            keep_models_loaded: state.step_index + 1 < state.steps.len(),
         },
         cancel,
         sender,
