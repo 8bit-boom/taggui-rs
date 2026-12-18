@@ -73,6 +73,76 @@ pub fn find_projector(model_path: &Path) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// Read `general.architecture` from a GGUF file's header (None if the
+/// file is not a readable GGUF). Used to explain load failures: a brand-new
+/// architecture the bundled llama.cpp does not know yet.
+pub fn gguf_architecture(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    fn read_u32(file: &mut std::fs::File) -> Option<u32> {
+        let mut buf = [0u8; 4];
+        file.read_exact(&mut buf).ok()?;
+        Some(u32::from_le_bytes(buf))
+    }
+    fn read_u64(file: &mut std::fs::File) -> Option<u64> {
+        let mut buf = [0u8; 8];
+        file.read_exact(&mut buf).ok()?;
+        Some(u64::from_le_bytes(buf))
+    }
+    fn read_string(file: &mut std::fs::File) -> Option<String> {
+        let length = read_u64(file)?;
+        if length > 1 << 20 {
+            return None;
+        }
+        let mut buf = vec![0u8; length as usize];
+        file.read_exact(&mut buf).ok()?;
+        String::from_utf8(buf).ok()
+    }
+    /// Skip one value of GGUF type `kind`.
+    fn skip_value(file: &mut std::fs::File, kind: u32) -> Option<()> {
+        let fixed = match kind {
+            0 | 1 | 7 => 1,
+            2 | 3 => 2,
+            4..=6 => 4,
+            10..=12 => 8,
+            8 => {
+                let length = read_u64(file)?;
+                file.seek(SeekFrom::Current(i64::try_from(length).ok()?))
+                    .ok()?;
+                return Some(());
+            }
+            9 => {
+                let item_kind = read_u32(file)?;
+                let count = read_u64(file)?;
+                for _ in 0..count.min(10_000_000) {
+                    skip_value(file, item_kind)?;
+                }
+                return Some(());
+            }
+            _ => return None,
+        };
+        file.seek(SeekFrom::Current(fixed)).ok()?;
+        Some(())
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).ok()?;
+    if &magic != b"GGUF" {
+        return None;
+    }
+    let _version = read_u32(&mut file)?;
+    let _tensors = read_u64(&mut file)?;
+    let entries = read_u64(&mut file)?;
+    for _ in 0..entries.min(4096) {
+        let key = read_string(&mut file)?;
+        let kind = read_u32(&mut file)?;
+        if key == "general.architecture" && kind == 8 {
+            return read_string(&mut file);
+        }
+        skip_value(&mut file, kind)?;
+    }
+    None
+}
+
 /// Built-in models, in display order.
 pub const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
@@ -104,6 +174,16 @@ pub const CATALOG: &[CatalogEntry] = &[
         repo: "ggml-org/Qwen2.5-VL-32B-Instruct-GGUF",
         kind: ModelKind::Gguf,
         note: "very large",
+    },
+    CatalogEntry {
+        repo: "ggml-org/Qwen3.8-27B-GGUF",
+        kind: ModelKind::Gguf,
+        note: "very large, ~20 GB",
+    },
+    CatalogEntry {
+        repo: "ggml-org/Inkling-2-Mini-GGUF",
+        kind: ModelKind::Gguf,
+        note: "very large MoE, ~18 GB; needs a newer llama.cpp than this build",
     },
     CatalogEntry {
         repo: "SmilingWolf/wd-eva02-large-tagger-v3",
@@ -234,16 +314,27 @@ pub fn pick_files(kind: ModelKind, files: &[String]) -> Vec<String> {
                 .filter(|f| f.to_lowercase().ends_with(".gguf"))
                 .collect();
             let is_mmproj = |f: &str| f.to_lowercase().contains("mmproj");
+            // Not standalone models: importance matrices and the speculative
+            // decoding drafters published next to some repos' weights.
+            let is_auxiliary = |f: &str| {
+                let file_name = f.rsplit('/').next().unwrap_or(f).to_lowercase();
+                ["imatrix", "mtp", "dflash", "dspark", "draft"]
+                    .iter()
+                    .any(|marker| {
+                        file_name.starts_with(marker) || file_name.contains(&format!("-{marker}"))
+                    })
+            };
             let mut models: Vec<&String> = ggufs
                 .iter()
                 .copied()
-                .filter(|f| !is_mmproj(f.as_str()))
+                .filter(|f| !is_mmproj(f.as_str()) && !is_auxiliary(f.as_str()))
                 .collect();
             models.sort_by_key(|f| {
                 rank(
                     f,
                     &[
-                        "q4_k_m", "q4_k_s", "q5_k_m", "q5_k_s", "q6_k", "q8_0", "q4_0",
+                        "q4_k_m", "q4_k_s", "iq4_nl", "iq4_xs", "q5_k_m", "q5_k_s", "q6_k", "q8_0",
+                        "q4_0",
                     ],
                 )
             });
@@ -375,6 +466,76 @@ mod tests {
             find_projector(&model).unwrap(),
             model_dir.join("m.mmproj-f16.gguf")
         );
+    }
+
+    #[test]
+    fn picks_ggml_org_qwen38_and_inkling_without_drafters() {
+        let qwen = names(&[
+            "Qwen3.8-27B-BF16.gguf",
+            "Qwen3.8-27B-NVFP4.gguf",
+            "Qwen3.8-27B-Q4_K_M.gguf",
+            "Qwen3.8-27B-Q8_0.gguf",
+            "dflash-Qwen3.8-27B-Q8_0.gguf",
+            "mmproj-Qwen3.8-27B-BF16.gguf",
+            "mmproj-Qwen3.8-27B-Q8_0.gguf",
+            "mtp-Qwen3.8-27B-Q4_0.gguf",
+        ]);
+        assert_eq!(
+            pick_files(ModelKind::Gguf, &qwen),
+            ["Qwen3.8-27B-Q4_K_M.gguf", "mmproj-Qwen3.8-27B-BF16.gguf"]
+        );
+        let inkling = names(&[
+            "Inkling-2-Mini-BF16.gguf",
+            "Inkling-2-Mini-IQ4_NL.gguf",
+            "Inkling-2-Mini-NVFP4.gguf",
+            "Inkling-2-Mini-Q8_0.gguf",
+            "imatrix.gguf",
+            "mmproj-Inkling-2-Mini-BF16.gguf",
+            "mmproj-Inkling-2-Mini-Q8_0.gguf",
+        ]);
+        assert_eq!(
+            pick_files(ModelKind::Gguf, &inkling),
+            [
+                "Inkling-2-Mini-IQ4_NL.gguf",
+                "mmproj-Inkling-2-Mini-BF16.gguf"
+            ]
+        );
+        // Unsloth layout: drafters and notes must not be chosen as the model.
+        let unsloth = names(&[
+            "MTP/mtp-Qwen3.8-27B-Q4_0.gguf",
+            "imatrix_unsloth.gguf",
+            "Qwen3.8-27B-UD-Q4_K_M.gguf",
+            "mmproj-F16.gguf",
+        ]);
+        assert_eq!(
+            pick_files(ModelKind::Gguf, &unsloth),
+            ["Qwen3.8-27B-UD-Q4_K_M.gguf", "mmproj-F16.gguf"]
+        );
+    }
+
+    #[test]
+    fn reads_the_architecture_from_a_gguf_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.gguf");
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend(3u32.to_le_bytes()); // version
+        bytes.extend(0u64.to_le_bytes()); // tensors
+        bytes.extend(2u64.to_le_bytes()); // kv count
+                                          // kv 1: a u32 we must skip
+        bytes.extend(("general.alignment".len() as u64).to_le_bytes());
+        bytes.extend(b"general.alignment");
+        bytes.extend(4u32.to_le_bytes());
+        bytes.extend(32u32.to_le_bytes());
+        // kv 2: the architecture string
+        bytes.extend(("general.architecture".len() as u64).to_le_bytes());
+        bytes.extend(b"general.architecture");
+        bytes.extend(8u32.to_le_bytes());
+        bytes.extend(("inkling2_loop".len() as u64).to_le_bytes());
+        bytes.extend(b"inkling2_loop");
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(gguf_architecture(&path).as_deref(), Some("inkling2_loop"));
+        std::fs::write(&path, b"not a gguf").unwrap();
+        assert_eq!(gguf_architecture(&path), None);
     }
 
     #[test]

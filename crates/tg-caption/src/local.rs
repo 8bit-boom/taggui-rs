@@ -575,9 +575,16 @@ pub fn run_local_captioning(
         model_params.n_gpu_layers = config.n_gpu_layers;
         let model = sys::llama_model_load_from_file(model_path.as_ptr(), model_params);
         if model.is_null() {
-            return fail(
-                LocalError::ModelLoad(config.model_path.display().to_string()).to_string(),
-            );
+            let mut detail = config.model_path.display().to_string();
+            if let Some(arch) = crate::catalog::gguf_architecture(&config.model_path) {
+                tracing::error!(architecture = %arch, "model failed to load");
+                detail.push_str(&format!(
+                    " (architecture \"{arch}\"). If this is a very new model family, the \
+                     llama.cpp bundled in this build may not support it yet - use the Remote \
+                     API backend with an up-to-date llama-server, or update the app"
+                ));
+            }
+            return fail(LocalError::ModelLoad(detail).to_string());
         }
         tracing::info!("local captioning: model weights loaded");
         let vocab = sys::llama_model_get_vocab(model);
