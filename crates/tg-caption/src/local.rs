@@ -195,7 +195,7 @@ unsafe fn template_supports_thinking(model: *const sys::llama_model) -> bool {
 unsafe fn token_bytes(vocab: *const sys::llama_vocab, token: sys::llama_token) -> Vec<u8> {
     let mut buffer = vec![0u8; 64];
     let mut length =
-        sys::llama_token_to_piece(vocab, token, buffer.as_mut_ptr().cast(), 64, 0, false);
+        sys::llama_token_to_piece(vocab, token, buffer.as_mut_ptr().cast(), 64, 0, true);
     if length < 0 {
         buffer = vec![0u8; (-length) as usize];
         length = sys::llama_token_to_piece(
@@ -204,7 +204,7 @@ unsafe fn token_bytes(vocab: *const sys::llama_vocab, token: sys::llama_token) -
             buffer.as_mut_ptr().cast(),
             buffer.len() as i32,
             0,
-            false,
+            true,
         );
     }
     buffer.truncate(length.max(0) as usize);
@@ -546,7 +546,9 @@ unsafe fn caption_single(
             sys::llama_sampler_accept(sampler, token);
             let text = utf8.push(&token_bytes(vocab, token));
             output.push_str(&text);
-            visible_state.feed(&text, generated);
+            // Gemma's closing reasoning marker is a single token, so it can
+            // be mapped per piece for the visible-length budget.
+            visible_state.feed(&text.replace("<channel|>", "</think>"), generated);
             generated += 1;
             if visible_state.visible_token_count() >= params.max_tokens {
                 break;

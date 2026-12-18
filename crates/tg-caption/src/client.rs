@@ -143,12 +143,25 @@ impl Default for GenerationParams {
 /// mid-reasoning with only a closing tag) - the pattern matches both
 /// cases, like `THINK_BLOCK_PATTERN` in the Python app.
 pub fn strip_think_block(text: &str) -> String {
+    let text = &normalize_reasoning_tags(text);
     // Find the closing tag first: everything before it (with or without
     // an opening tag) is reasoning.
     match text.find("</think>") {
         Some(end) => text[end + "</think>".len()..].trim_start().to_owned(),
         None => text.trim().to_owned(),
     }
+}
+
+/// Gemma 4 wraps its reasoning in `<|channel>thought ... <channel|>` instead
+/// of `<think>...</think>`. Rewrite those markers so every other piece of
+/// reasoning handling (stripping, `.think.txt`, visible length) is shared.
+pub fn normalize_reasoning_tags(text: &str) -> String {
+    if !text.contains("<|channel>") && !text.contains("<channel|>") {
+        return text.to_owned();
+    }
+    text.replace("<|channel>thought", "<think>")
+        .replace("<|channel>", "")
+        .replace("<channel|>", "</think>")
 }
 
 /// Encode an image file as the data URI the chat API expects (JPEG
@@ -319,6 +332,7 @@ pub fn caption_image(
 /// opening tag is optional (templates often force it into the prompt); with
 /// no closing tag there is no reasoning to separate.
 pub fn split_reasoning(text: &str) -> (Option<String>, String) {
+    let text = &normalize_reasoning_tags(text);
     match text.find("</think>") {
         Some(end) => {
             let reasoning = text[..end].trim();
@@ -340,6 +354,7 @@ pub fn split_reasoning(text: &str) -> (Option<String>, String) {
 /// opening `<think>` into the prompt, so the reply starts mid-reasoning and
 /// only contains the closing tag.
 pub fn with_think_open(text: &str) -> String {
+    let text = &normalize_reasoning_tags(text);
     let text = text.trim();
     if text.contains("</think>") && !text.trim_start().starts_with("<think>") {
         format!("<think>\n{text}")
@@ -421,6 +436,24 @@ mod tests {
             (None, "just a cat".to_owned())
         );
         assert_eq!(split_reasoning("<think></think>a cat").0, None);
+    }
+
+    #[test]
+    fn gemma_channel_markers_are_treated_as_think_tags() {
+        assert_eq!(
+            strip_think_block("<|channel>thought\nlet me look<channel|>a cat"),
+            "a cat"
+        );
+        // An empty thought channel, as Gemma emits with thinking off.
+        assert_eq!(
+            strip_think_block("<|channel>thought\n<channel|>a cat"),
+            "a cat"
+        );
+        assert_eq!(
+            split_reasoning("<|channel>thought\nwhy<channel|>a cat"),
+            (Some("why".to_owned()), "a cat".to_owned())
+        );
+        assert_eq!(strip_think_block("plain"), "plain");
     }
 
     #[test]
