@@ -1,4 +1,8 @@
 """
+OBSOLETE: crates/tg-caption/src/prompt_templates.rs is now maintained by hand
+(non-human wording, Creature purpose, extra captioners). Running this script
+would overwrite those changes.
+
 Generate `crates/tg-caption/src/prompt_templates.rs` from the Python app's
 `prompt_templates.py` - the Python file is the source of truth; the Rust
 side is generated so the two can never drift.
