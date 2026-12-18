@@ -90,6 +90,7 @@ pub fn spawn_caption_run(
         min_new_tokens: settings.min_new_tokens,
         disable_thinking: settings.disable_thinking,
         keep_thinking: settings.keep_thinking,
+        image_max_side: settings.remote_max_side,
     };
     let targets = options.targets;
     let mut log_lines = Vec::new();
@@ -148,6 +149,8 @@ pub fn spawn_caption_run(
                     Some(PathBuf::from(mmproj))
                 },
                 n_gpu_layers: settings.local_gpu_layers,
+                image_min_tokens: settings.image_min_tokens,
+                image_max_tokens: settings.image_max_tokens,
                 n_ctx: 4096,
                 n_threads: 0,
             };

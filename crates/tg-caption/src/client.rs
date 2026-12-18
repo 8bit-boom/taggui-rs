@@ -112,6 +112,10 @@ pub struct GenerationParams {
     /// instead of stripping it.
     #[serde(default)]
     pub keep_thinking: bool,
+    /// Remote API only: downscale the longest image side to this many pixels
+    /// before encoding (0 = original size).
+    #[serde(default)]
+    pub image_max_side: u32,
 }
 
 fn default_true() -> bool {
@@ -134,6 +138,7 @@ impl Default for GenerationParams {
             min_new_tokens: 1,
             disable_thinking: false,
             keep_thinking: false,
+            image_max_side: 0,
         }
     }
 }
@@ -164,15 +169,27 @@ pub fn normalize_reasoning_tags(text: &str) -> String {
         .replace("<channel|>", "</think>")
 }
 
+/// Shrink `image` so its longest side is at most `max_side` pixels
+/// (0 disables; never enlarges).
+pub fn downscale(image: image::DynamicImage, max_side: u32) -> image::DynamicImage {
+    use image::GenericImageView;
+    let (width, height) = image.dimensions();
+    if max_side == 0 || width.max(height) <= max_side {
+        return image;
+    }
+    image.resize(max_side, max_side, image::imageops::FilterType::Lanczos3)
+}
+
 /// Encode an image file as the data URI the chat API expects (JPEG
 /// re-encode, like the Python client).
-pub fn image_to_data_uri(image_path: &Path) -> Result<String, CaptionError> {
+pub fn image_to_data_uri(image_path: &Path, max_side: u32) -> Result<String, CaptionError> {
     let image = tg_core::imageio::open_image(image_path).map_err(|source| {
         CaptionError::UnexpectedResponse(format!(
             "failed to read {}: {source}",
             image_path.display()
         ))
     })?;
+    let image = downscale(image, max_side);
     let mut jpeg = Vec::new();
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90);
     image
@@ -252,7 +269,7 @@ pub fn caption_image(
 ) -> Result<String, CaptionError> {
     let base = config.base_url()?;
     let model = config.resolve_model_name()?;
-    let data_uri = image_to_data_uri(image_path)?;
+    let data_uri = image_to_data_uri(image_path, params.image_max_side)?;
     let payload = ChatRequest {
         model: &model,
         messages: [ChatMessage {
@@ -439,6 +456,15 @@ mod tests {
     }
 
     #[test]
+    fn downscale_shrinks_the_long_side_only_when_needed() {
+        use image::GenericImageView;
+        let image = image::DynamicImage::new_rgb8(400, 200);
+        assert_eq!(downscale(image.clone(), 0).dimensions(), (400, 200));
+        assert_eq!(downscale(image.clone(), 800).dimensions(), (400, 200));
+        assert_eq!(downscale(image, 100).dimensions(), (100, 50));
+    }
+
+    #[test]
     fn gemma_channel_markers_are_treated_as_think_tags() {
         assert_eq!(
             strip_think_block("<|channel>thought\nlet me look<channel|>a cat"),
@@ -517,7 +543,7 @@ mod tests {
             image::ImageFormat::Png,
         )
         .unwrap();
-        let data_uri = image_to_data_uri(&path).unwrap();
+        let data_uri = image_to_data_uri(&path, 0).unwrap();
         assert!(data_uri.starts_with("data:image/jpeg;base64,"));
     }
 

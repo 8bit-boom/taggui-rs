@@ -78,6 +78,10 @@ pub struct LocalModelConfig {
     pub n_gpu_layers: i32,
     pub n_ctx: u32,
     pub n_threads: u32,
+    /// Image-token budget for dynamic-resolution vision models: each image is
+    /// scaled to between these many tokens (fixed-resolution models ignore it).
+    pub image_min_tokens: u32,
+    pub image_max_tokens: u32,
 }
 
 impl Default for LocalModelConfig {
@@ -88,6 +92,8 @@ impl Default for LocalModelConfig {
             n_gpu_layers: 0,
             n_ctx: 4096,
             n_threads: 0, // 0 = hardware default
+            image_min_tokens: 1024,
+            image_max_tokens: 2048,
         }
     }
 }
@@ -586,6 +592,8 @@ struct ModelKey {
     n_gpu_layers: i32,
     n_ctx: u32,
     n_threads: u32,
+    image_min_tokens: u32,
+    image_max_tokens: u32,
 }
 
 impl ModelKey {
@@ -596,6 +604,8 @@ impl ModelKey {
             n_gpu_layers: config.n_gpu_layers,
             n_ctx: config.n_ctx,
             n_threads: config.n_threads,
+            image_min_tokens: config.image_min_tokens,
+            image_max_tokens: config.image_max_tokens,
         }
     }
 }
@@ -672,7 +682,8 @@ unsafe fn load_model(config: &LocalModelConfig) -> Result<LoadedModel, String> {
     // tokens (dynamic-resolution models like Qwen3-VL), so the context
     // must hold the image plus prompt plus caption.
     let n_ctx = if config.mmproj_path.is_some() {
-        config.n_ctx.max(8192)
+        // Room for the image tokens plus the prompt and the caption.
+        config.n_ctx.max(8192).max(config.image_max_tokens + 4096)
     } else {
         config.n_ctx
     };
@@ -706,8 +717,9 @@ unsafe fn load_model(config: &LocalModelConfig) -> Result<LoadedModel, String> {
             mtmd_params.use_gpu = config.n_gpu_layers > 0;
             // Bound the image token count (Qwen-VL recommends >= 1024
             // for accuracy) so one big photo cannot overflow the context.
-            mtmd_params.image_min_tokens = 1024;
-            mtmd_params.image_max_tokens = 2048;
+            let image_max = config.image_max_tokens.max(64);
+            mtmd_params.image_min_tokens = config.image_min_tokens.clamp(1, image_max) as _;
+            mtmd_params.image_max_tokens = image_max as _;
             mtmd = sys::mtmd_init_from_file(mmproj_c.as_ptr(), model, mtmd_params);
         }
         if mtmd.is_null() {

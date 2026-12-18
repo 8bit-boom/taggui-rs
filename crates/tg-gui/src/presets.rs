@@ -412,6 +412,9 @@ pub fn capture_caption_settings(app: &crate::app::TagGuiApp) -> CaptionSettings 
         local_model_path: app.local_model_path.clone(),
         local_mmproj_path: app.local_mmproj_path.clone(),
         local_gpu_layers: app.local_gpu_layers,
+        image_min_tokens: app.image_min_tokens,
+        image_max_tokens: app.image_max_tokens,
+        remote_max_side: app.remote_max_side,
         wd_model_path: app.wd_model_path.clone(),
         wd_min_probability: app.wd_min_probability,
         wd_max_tags: app.wd_max_tags,
@@ -481,6 +484,9 @@ pub fn apply_caption_settings(app: &mut crate::app::TagGuiApp, saved: &CaptionSe
     app.local_model_path = saved.local_model_path.clone();
     app.local_mmproj_path = saved.local_mmproj_path.clone();
     app.local_gpu_layers = saved.local_gpu_layers;
+    app.image_min_tokens = saved.image_min_tokens;
+    app.image_max_tokens = saved.image_max_tokens;
+    app.remote_max_side = saved.remote_max_side;
     app.wd_model_path = saved.wd_model_path.clone();
     app.wd_min_probability = saved.wd_min_probability;
     app.wd_max_tags = saved.wd_max_tags;

@@ -260,6 +260,9 @@ Fill in:
 * **API key**: only if the server needs one.
 * **Model (blank = detect)**: leave it blank to use the first model the server
   reports.
+* **Max image side (px)**: shrink the longest side of each image to this size
+  before sending it (never enlarges). `0` sends the original. Useful to cut
+  upload size for huge images; the server still applies its own limits.
 * **Batch size**: how many requests run at the same time.
 
 Start a server yourself, or let the app start one ([section 15](#15-running-your-own-server)).
@@ -274,6 +277,13 @@ Fill in:
   from the catalog, the projector is selected for you; JoyCaption's projector
   is downloaded automatically if it is missing.
 * **GPU layers**: `0` is CPU only; `999` puts everything that fits on the GPU.
+* **Image tokens (min / max)**: how much detail the model gets from each image.
+  Dynamic-resolution models (Qwen2.5-VL, Qwen3-VL, Qwen3.8) scale every image
+  to between these token counts; about 1000 tokens is roughly one megapixel.
+  The default is 1024 - 2048. Raise the maximum (up to 8192) to catch fine
+  detail such as small text or thin tendrils, at the cost of speed and memory;
+  lower it for faster runs. Fixed-resolution models (JoyCaption, LLaVA style)
+  always use their native size and ignore this setting.
 
 The easiest route is the **Model Manager** ([section 14](#14-models-downloading-and-managing)),
 which downloads a model and fills these fields.
@@ -495,6 +505,7 @@ before starting.
 | Problem | What to do |
 |---|---|
 | "No image projector (mmproj) is set" | A vision model needs its `mmproj` file. Pick the model from the Model Manager so it is selected for you, or set **mmproj GGUF**. |
+| Fine detail is missing from captions | Raise **Image tokens (min / max)** for Qwen-style local models (or lower **Max image side** limits on the server side), and use a larger model. |
 | Captions describe things that are not in the image | The model ran without its projector, or the wrong projector is set. Check **mmproj GGUF** matches the model. |
 | "model failed to load ... architecture ..." | The model is newer than the bundled engine. Use the Remote API backend with an up-to-date `llama-server`, or update the app. |
 | Out of memory while loading or running | Lower **GPU layers**, choose a smaller model or quantization, or lower the **Max tokens**. |

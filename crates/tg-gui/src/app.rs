@@ -151,6 +151,9 @@ pub struct TagGuiApp {
     pub local_model_path: String,
     pub local_mmproj_path: String,
     pub local_gpu_layers: i32,
+    pub image_min_tokens: u32,
+    pub image_max_tokens: u32,
+    pub remote_max_side: u32,
     /// GPUs found at startup (name + VRAM where reported).
     pub gpus: Vec<tg_caption::gpu::GpuInfo>,
     // WD tagger settings.
@@ -279,6 +282,9 @@ impl TagGuiApp {
             local_model_path: String::new(),
             local_mmproj_path: String::new(),
             local_gpu_layers: 0,
+            image_min_tokens: 1024,
+            image_max_tokens: 2048,
+            remote_max_side: 0,
             gpus: Vec::new(),
             wd_model_path: String::new(),
             wd_min_probability: 0.35,

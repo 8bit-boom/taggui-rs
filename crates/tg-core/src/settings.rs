@@ -117,6 +117,13 @@ pub struct CaptionSettings {
     pub local_model_path: String,
     pub local_mmproj_path: String,
     pub local_gpu_layers: i32,
+    /// Local vision models with dynamic resolution (Qwen-VL family) scale each
+    /// image to between these many image tokens.
+    pub image_min_tokens: u32,
+    pub image_max_tokens: u32,
+    /// Remote API: downscale the longest side to this many pixels before
+    /// sending (0 = send the original size).
+    pub remote_max_side: u32,
     pub wd_model_path: String,
     pub wd_min_probability: f32,
     pub wd_max_tags: usize,
@@ -147,6 +154,9 @@ impl Default for CaptionSettings {
             local_model_path: String::new(),
             local_mmproj_path: String::new(),
             local_gpu_layers: 0,
+            image_min_tokens: 1024,
+            image_max_tokens: 2048,
+            remote_max_side: 0,
             wd_model_path: String::new(),
             wd_min_probability: 0.35,
             wd_max_tags: 30,

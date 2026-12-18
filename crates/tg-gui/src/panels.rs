@@ -443,6 +443,17 @@ fn remote_api_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
         hint_label(ui, "Model (blank = detect)", "Model name sent to the server. Leave blank to use the first model the server reports.");
         ui.add(egui::TextEdit::singleline(&mut app.api_model_name));
         ui.end_row();
+        hint_label(
+            ui,
+            "Max image side (px)",
+            "Shrink the longest side of each image to this many pixels before sending it to the server (0 = send the original). Lowers upload size; the server still applies its own limits.",
+        );
+        ui.add(
+            egui::DragValue::new(&mut app.remote_max_side)
+                .range(0..=8192)
+                .speed(16),
+        );
+        ui.end_row();
         generation_grid(ui, app);
     });
     sampling_section(ui, app);
@@ -756,6 +767,26 @@ fn local_gguf_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
         ui.end_row();
         hint_label(ui, "GPU layers", "How many model layers to put on the GPU. 0 = CPU only, 999 = everything that fits.");
         ui.add(egui::DragValue::new(&mut app.local_gpu_layers).range(0..=999));
+        ui.end_row();
+        hint_label(
+            ui,
+            "Image tokens (min / max)",
+            "Detail the model sees per image. Qwen-VL style models scale each image to between these token counts (about 1000 tokens is 1 megapixel): higher = finer detail but slower and more memory. Fixed-resolution models (JoyCaption, LLaVA) ignore this.",
+        );
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut app.image_min_tokens)
+                    .range(64..=8192)
+                    .speed(16),
+            );
+            ui.label("-");
+            ui.add(
+                egui::DragValue::new(&mut app.image_max_tokens)
+                    .range(64..=8192)
+                    .speed(16),
+            );
+        });
+        app.image_max_tokens = app.image_max_tokens.max(app.image_min_tokens);
         ui.end_row();
         generation_grid(ui, app);
     });
