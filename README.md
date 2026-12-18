@@ -6,6 +6,10 @@ desktop tool; this is the same concept rebuilt in Rust with egui - it
 reads and writes the **same sidecar `.txt` caption files**, so both apps
 can work on the same dataset interchangeably.
 
+**Using the app: see the [User Guide](docs/USER_GUIDE.md)** (every panel, the filter
+grammar, captioning backends, prompt templates, model chains, troubleshooting and
+worked recipes).
+
 See [PORT_STATUS.md](PORT_STATUS.md) for exactly what is ported and
 [PORT_GUIDE.md](PORT_GUIDE.md) for how the port is verified against the
 Python app.

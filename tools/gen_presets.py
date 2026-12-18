@@ -1,4 +1,7 @@
 """
+OBSOLETE: crates/tg-caption/src/presets.rs is now maintained by hand (it adds
+Qwen3.8, Gemma 4 and Inkling 2 Mini presets). Running this would overwrite it.
+
 Generate `crates/tg-caption/src/presets.rs` from the Python app's
 `generation_presets.py` and `load_presets.py` - the Python files are the
 source of truth; the Rust side is generated so the two can never drift.
