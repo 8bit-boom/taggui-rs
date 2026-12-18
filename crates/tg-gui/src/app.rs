@@ -181,6 +181,9 @@ pub struct TagGuiApp {
     pub presets: crate::presets::PresetsState,
     /// Name of the currently loaded captioning profile ("" = none).
     pub active_profile: String,
+    /// The model the Auto-Captioner form currently refers to (see
+    /// `presets::sync_model_settings`).
+    pub model_key: String,
     pub profile_name_input: String,
     pub profile_save_prompt_open: bool,
     /// Two-step overwrite confirmation for profile saving.
@@ -301,6 +304,7 @@ impl TagGuiApp {
             extras: crate::extras::ExtrasState::default(),
             presets: crate::presets::PresetsState::default(),
             active_profile: String::new(),
+            model_key: String::new(),
             profile_name_input: String::new(),
             profile_save_prompt_open: false,
             profile_overwrite_ok: false,
@@ -1036,6 +1040,8 @@ impl TagGuiApp {
                 "Test run: captioning the first {target_count} images"
             ));
         }
+        // Remember this model's settings now that a run really used them.
+        super::presets::remember_model_settings(self);
         self.caption_workers = started.workers;
         self.caption_running = true;
         self.caption_started_at = Some(std::time::Instant::now());
@@ -1398,6 +1404,7 @@ impl eframe::App for TagGuiApp {
                 }
             }
         });
+        super::presets::sync_model_settings(self);
         self.handle_shortcuts(ctx);
         self.poll_background(ctx);
         if self.caption_running {
@@ -1453,6 +1460,8 @@ impl eframe::App for TagGuiApp {
 
     fn on_exit(&mut self, _glow: Option<&eframe::glow::Context>) {
         self.vllm.stop();
+        super::presets::remember_model_settings(self);
+        self.settings.last_caption_form = Some(super::presets::capture_caption_settings(self));
         self.settings.show_presets = self.show_presets;
         self.settings.show_tags = self.show_tags;
         self.settings.show_captioner = self.show_captioner;

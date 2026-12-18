@@ -38,6 +38,14 @@ pub struct Settings {
     /// the model/backend saves the outgoing form and restores the incoming
     /// backend's own last settings.
     pub backend_settings: std::collections::BTreeMap<String, CaptionSettings>,
+    /// Settings remembered per model (key from the Auto-Captioner:
+    /// `local:<path>`, `wd:<path>` or `remote:<url>|<model>`): selecting the
+    /// model again restores its prompt, sampling, thinking, image-size and
+    /// GPU settings.
+    pub model_settings: std::collections::BTreeMap<String, CaptionSettings>,
+    /// The Auto-Captioner form as it was when the app last ran, restored at
+    /// startup.
+    pub last_caption_form: Option<CaptionSettings>,
     /// Launcher for a local `vllm serve` process.
     pub vllm: crate::vllm::VllmSettings,
     /// Directory where downloaded captioning models are stored.
@@ -183,6 +191,8 @@ impl Default for Settings {
             caption_profiles: std::collections::BTreeMap::new(),
             model_chains: std::collections::BTreeMap::new(),
             backend_settings: std::collections::BTreeMap::new(),
+            model_settings: std::collections::BTreeMap::new(),
+            last_caption_form: None,
             vllm: Default::default(),
             models_directory_path: String::new(),
             user_models: Vec::new(),

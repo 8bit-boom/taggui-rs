@@ -300,6 +300,23 @@ chain, a model that two steps share stays loaded between them.
 * **Max tags**: the most tags to keep per image.
 * **Tags to exclude**: comma-separated tags never to add.
 
+### Settings are remembered per model
+
+The app remembers the Auto-Captioner settings for each model separately:
+prompt, max tokens, sampling, thinking options, GPU layers, image token budget
+and the like. When you choose a model you have used before (a local GGUF, a WD
+tagger, or a remote server plus model name), its own settings come back and the
+Console says "Restored the saved settings for this model." A model's settings
+are stored when you start a run with it, when you switch to another model, and
+when you close the app. A model you have never used keeps the values currently
+on screen.
+
+Not part of this memory, because they describe the job and not the model: the
+backend, server URL and key, model file paths, *Caption position*, *Skip tagged
+images* and *Test run*. When you start the app, the form reopens as you left it.
+Profiles and chain steps apply their own full set of values and are not
+overridden by this memory.
+
 ### Caption profiles
 
 Everything in the Auto-Captioner (backend, paths, prompt, sampling, thinking

@@ -62,6 +62,7 @@ fn main() -> Result<(), eframe::Error> {
         options,
         Box::new(move |_creation_context| {
             let mut app = app::TagGuiApp::new(settings);
+            presets::restore_startup_form(&mut app);
             app.log(format!(
                 "Log files are in: {}  (toolbar > Open logs)",
                 logging::log_dir().display()

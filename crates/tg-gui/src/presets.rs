@@ -441,6 +441,7 @@ pub fn switch_backend_settings(
     let incoming = app.backend;
     app.backend = previous;
     let outgoing = capture_caption_settings(app);
+    remember_model_settings(app);
     app.backend = incoming;
     app.settings
         .backend_settings
@@ -452,6 +453,98 @@ pub fn switch_backend_settings(
         .cloned()
     {
         apply_caption_settings(app, &saved);
+    }
+}
+
+/// Identify the model the form currently points at: backend plus the
+/// model path (local, WD) or server and model name (remote). `None` while
+/// no model is chosen yet.
+pub fn model_key(app: &crate::app::TagGuiApp) -> Option<String> {
+    use crate::app::CaptionBackend;
+    let key = match app.backend {
+        CaptionBackend::LocalGguf => format!("local:{}", app.local_model_path.trim()),
+        CaptionBackend::WdTagger => format!("wd:{}", app.wd_model_path.trim()),
+        CaptionBackend::RemoteApi => format!(
+            "remote:{}|{}",
+            app.api_base_url.trim().trim_end_matches('/'),
+            app.api_model_name.trim()
+        ),
+    };
+    let identity = key.split_once(':').map(|(_, rest)| rest).unwrap_or("");
+    (!identity.is_empty() && identity != "|").then_some(key)
+}
+
+/// Store the form under the current model's key.
+pub fn remember_model_settings(app: &mut crate::app::TagGuiApp) {
+    if let Some(key) = model_key(app) {
+        let snapshot = capture_caption_settings(app);
+        app.settings.model_settings.insert(key, snapshot);
+    }
+}
+
+/// Apply a model's remembered settings, but keep what identifies the model
+/// and what belongs to a single run (backend, server, paths, caption
+/// position, skip and test-run options).
+fn apply_model_snapshot(app: &mut crate::app::TagGuiApp, saved: &CaptionSettings) {
+    let current = capture_caption_settings(app);
+    let merged = CaptionSettings {
+        backend: current.backend,
+        api_base_url: current.api_base_url,
+        api_key: current.api_key,
+        api_model_name: current.api_model_name,
+        local_model_path: current.local_model_path,
+        local_mmproj_path: current.local_mmproj_path,
+        wd_model_path: current.wd_model_path,
+        caption_position: current.caption_position,
+        skip_already_captioned: current.skip_already_captioned,
+        test_run_count: current.test_run_count,
+        ..saved.clone()
+    };
+    apply_caption_settings(app, &merged);
+}
+
+/// Called every frame: when the chosen model changes, remember the outgoing
+/// model's settings and restore the incoming model's, if it has any.
+pub fn sync_model_settings(app: &mut crate::app::TagGuiApp) {
+    let Some(key) = model_key(app) else {
+        return;
+    };
+    if key == app.model_key {
+        return;
+    }
+    // Only keep the outgoing snapshot when it is a model that really exists
+    // (a path to a file, or one that already has saved settings): typing a
+    // model name letter by letter must not litter the list with fragments.
+    let outgoing = std::mem::replace(&mut app.model_key, key.clone());
+    if !outgoing.is_empty() {
+        let is_real = app.settings.model_settings.contains_key(&outgoing)
+            || outgoing.split_once(':').is_some_and(|(kind, rest)| {
+                kind != "remote" && std::path::Path::new(rest).is_file()
+            });
+        if is_real {
+            let snapshot = capture_caption_settings(app);
+            app.settings.model_settings.insert(outgoing, snapshot);
+        }
+    }
+    if let Some(saved) = app.settings.model_settings.get(&key).cloned() {
+        apply_model_snapshot(app, &saved);
+        app.log("Restored the saved settings for this model.");
+    }
+    persist(app);
+}
+
+/// Startup: bring back the form as it was when the app last closed, then
+/// the settings remembered for that model.
+#[cfg_attr(test, allow(dead_code))]
+pub fn restore_startup_form(app: &mut crate::app::TagGuiApp) {
+    if let Some(form) = app.settings.last_caption_form.clone() {
+        apply_caption_settings(app, &form);
+    }
+    if let Some(key) = model_key(app) {
+        if let Some(saved) = app.settings.model_settings.get(&key).cloned() {
+            apply_model_snapshot(app, &saved);
+        }
+        app.model_key = key;
     }
 }
 
@@ -491,6 +584,9 @@ pub fn apply_caption_settings(app: &mut crate::app::TagGuiApp, saved: &CaptionSe
     app.wd_min_probability = saved.wd_min_probability;
     app.wd_max_tags = saved.wd_max_tags;
     app.wd_tags_to_exclude = saved.wd_tags_to_exclude.clone();
+    // The form now refers to this model on purpose (a profile, a chain step,
+    // a backend switch): not a change that should swap in other settings.
+    app.model_key = model_key(app).unwrap_or_default();
 }
 
 /// Python `auto_captioner.py::apply_generation_preset`: copy the preset's
@@ -529,4 +625,67 @@ pub fn apply_load_preset(
         app.local_gpu_layers = 0;
     }
     app.log(format!("Applied load preset \"{}\".", preset.name));
+}
+
+#[cfg(test)]
+mod model_memory_tests {
+    use super::*;
+    use crate::app::{CaptionBackend, TagGuiApp};
+    use tg_core::settings::Settings;
+
+    fn local_app(model: &std::path::Path) -> TagGuiApp {
+        let mut app = TagGuiApp::new(Settings::default());
+        app.backend = CaptionBackend::LocalGguf;
+        app.local_model_path = model.to_string_lossy().into_owned();
+        app
+    }
+
+    #[test]
+    fn a_model_gets_its_own_settings_back() {
+        let dir = std::env::temp_dir().join(format!("tg-mem-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.gguf"), dir.join("b.gguf"));
+        std::fs::write(&a, b"x").unwrap();
+        std::fs::write(&b, b"x").unwrap();
+        let mut app = local_app(&a);
+        sync_model_settings(&mut app);
+        app.caption_prompt = "prompt for A".into();
+        app.image_max_tokens = 3000;
+        // Switch to model B: A's settings are stored, B starts as it was.
+        app.local_model_path = b.to_string_lossy().into_owned();
+        sync_model_settings(&mut app);
+        assert_eq!(app.caption_prompt, "prompt for A");
+        app.caption_prompt = "prompt for B".into();
+        app.image_max_tokens = 4096;
+        // Back to A: its own values return, paths stay as chosen.
+        app.local_model_path = a.to_string_lossy().into_owned();
+        sync_model_settings(&mut app);
+        assert_eq!(app.caption_prompt, "prompt for A");
+        assert_eq!(app.image_max_tokens, 3000);
+        assert!(app.local_model_path.ends_with("a.gguf"));
+        app.local_model_path = b.to_string_lossy().into_owned();
+        sync_model_settings(&mut app);
+        assert_eq!(app.caption_prompt, "prompt for B");
+        assert_eq!(app.image_max_tokens, 4096);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn model_key_needs_a_chosen_model() {
+        let mut app = TagGuiApp::new(Settings::default());
+        app.backend = CaptionBackend::LocalGguf;
+        assert_eq!(model_key(&app), None);
+        app.backend = CaptionBackend::RemoteApi;
+        // A server with the model left blank ("detect") is still one model.
+        app.api_model_name = String::new();
+        assert!(model_key(&app).unwrap().ends_with('|'));
+        app.api_base_url = String::new();
+        assert_eq!(model_key(&app), None);
+        app.api_base_url = "http://127.0.0.1:8000/v1/".into();
+        app.api_model_name = "qwen".into();
+        assert_eq!(
+            model_key(&app).unwrap(),
+            "remote:http://127.0.0.1:8000/v1|qwen"
+        );
+    }
 }
