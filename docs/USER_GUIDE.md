@@ -343,10 +343,14 @@ template** button:
    | Creature | non-human beings, described in full (body plan, surface, features) |
    | Detailed character | long-form character description (five to six paragraphs): overview and gender, head and face, body, clothing and gear layer by layer, pose, setting and lighting. Works for humans, anime and non-human characters |
    | Detailed creature | long-form creature description (five to seven paragraphs): body plan and scale, head, surface, limbs and tentacles, condition, pose, environment |
+   | Detailed scene | an image with several people or creatures: the situation, each character in turn (with apparent gender), how they relate, the environment in layers, props and text, lighting and camera (five to six paragraphs) |
    | Cosmic horror | eldritch or cosmic-horror scenes: entity, setting, lighting and mood |
    | Style | content only, with no art-style words, so the style is learned implicitly |
+   | Detailed style | the same, as a long-form description of the content |
    | Landscape | places |
+   | Detailed landscape | places in layers: overview, foreground, middle ground, background and sky, life and structures, lighting |
    | Weapons | weapons and firearms |
+   | Detailed weapons | weapons part by part: type, materials and condition, parts and markings, how it is held, setting |
 
 3. **Captioner** - the model that will write the caption: Qwen3-VL, Qwen3.5,
    JoyCaption, Gemma 4, or Inkling 2 Mini. It appends one sentence that

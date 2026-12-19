@@ -550,7 +550,7 @@ mod tests {
     #[test]
     fn generated_templates_are_present() {
         // The generated module must expose the same shape as Python.
-        assert_eq!(prompt_templates::PURPOSES.len(), 11);
+        assert_eq!(prompt_templates::PURPOSES.len(), 15);
         assert!(prompt_templates::prompt_template("SDXL", "Style")
             .unwrap()
             .contains("Do not mention the art style"));
