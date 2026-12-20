@@ -237,7 +237,7 @@ pub fn extras_panel(
             let stats_clone = stats.clone();
             // Narrow panels stack the three sections instead of clipping them.
             let body_width = ui.available_width();
-            let wide = body_width >= 760.0;
+            let wide = body_width >= crate::layout::EXTRAS_COLUMNS_MIN_WIDTH;
             let column = |index: usize| if wide { index } else { 0 };
             // Scroll both ways so nothing is cut off at the panel edge; the
             // content keeps the panel's width so the columns still fit.
@@ -253,8 +253,17 @@ pub fn extras_panel(
                             ui.strong("Tag frequency (top)");
                             for (tag, count) in &stats.top_tags {
                                 ui.horizontal(|ui| {
+                                    // Long tags (whole captions) are cut with "..."
+                                    // so they can never spill into the next column.
                                     if ui
-                                        .selectable_label(false, format!("{tag} ({count})"))
+                                        .add(
+                                            egui::Button::selectable(
+                                                false,
+                                                format!("{tag} ({count})"),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(tag)
                                         .clicked()
                                     {
                                         app.filter_text = format!("tag:\"{tag}\"");

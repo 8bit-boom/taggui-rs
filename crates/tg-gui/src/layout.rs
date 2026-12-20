@@ -221,6 +221,10 @@ pub const TOP_BAR_FULL_MIN_WIDTH: f32 = 700.0;
 
 /// The narrowest the central image viewer may get before it shows a hint
 /// instead of the image, in points.
+/// The Dataset panel lays its three sections side by side only when it is at
+/// least this wide; narrower panels stack them (each section needs ~400pt).
+pub const EXTRAS_COLUMNS_MIN_WIDTH: f32 = 1250.0;
+
 pub const VIEWER_MIN_WIDTH: f32 = 260.0;
 /// The shortest the central image viewer may get before it shows a hint
 /// instead of the image, in points.
