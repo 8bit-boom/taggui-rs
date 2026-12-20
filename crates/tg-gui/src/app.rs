@@ -99,6 +99,8 @@ pub struct TagGuiApp {
     pub applied_appearance: Option<(u32, u32, String)>,
     /// Filter text as typed; `filter_parsed` is the parsed result.
     pub filter_text: String,
+    /// Set by Ctrl+F; the filter box takes focus on the next frame.
+    pub focus_filter: bool,
     pub filter_parsed: Option<Filter>,
     /// Tag text of the selected image as shown in the editor.
     pub tag_edit_text: String,
@@ -285,6 +287,7 @@ impl TagGuiApp {
             tag_list: Default::default(),
             applied_appearance: None,
             filter_text: String::new(),
+            focus_filter: false,
             filter_parsed: None,
             tag_edit_text: String::new(),
             visible_indices: Vec::new(),
@@ -691,6 +694,18 @@ impl TagGuiApp {
             (position as isize + offset).clamp(0, self.visible_indices.len() as isize - 1) as usize;
         if let Some(&new_index) = self.visible_indices.get(new_position) {
             self.select(new_index);
+        }
+    }
+
+    /// Select the first (`to_end == false`) or last visible image.
+    pub fn jump_selection(&mut self, to_end: bool) {
+        let target = if to_end {
+            self.visible_indices.last()
+        } else {
+            self.visible_indices.first()
+        };
+        if let Some(&index) = target {
+            self.select(index);
         }
     }
 
@@ -1499,10 +1514,26 @@ impl TagGuiApp {
         if typing && ctx.input(|input| input.key_pressed(Key::Escape)) {
             ctx.memory_mut(|memory| memory.stop_text_input());
         }
+        // Ctrl+F works even while typing: it moves focus to the filter box.
+        if ctx.input(|input| input.modifiers.ctrl && input.key_pressed(Key::F)) {
+            self.focus_filter = true;
+        }
         if !shortcut_actions_allowed(typing) {
             return;
         }
         ctx.input(|input| {
+            if input.key_pressed(Key::Home) {
+                self.jump_selection(false);
+            }
+            if input.key_pressed(Key::End) {
+                self.jump_selection(true);
+            }
+            if input.key_pressed(Key::PageDown) {
+                self.move_selection(10);
+            }
+            if input.key_pressed(Key::PageUp) {
+                self.move_selection(-10);
+            }
             if input.key_pressed(Key::ArrowDown) && !input.modifiers.ctrl {
                 self.move_selection(1);
             }
@@ -1684,6 +1715,22 @@ impl eframe::App for TagGuiApp {
 #[cfg(test)]
 mod selection_tests {
     use super::*;
+
+    #[test]
+    fn jump_and_page_selection() {
+        let mut app = app_with(30);
+        app.jump_selection(true);
+        assert_eq!(app.selected, Some(29));
+        app.jump_selection(false);
+        assert_eq!(app.selected, Some(0));
+        app.move_selection(10);
+        assert_eq!(app.selected, Some(10));
+        app.move_selection(-100);
+        assert_eq!(app.selected, Some(0));
+        app.visible_indices = vec![3, 5, 7];
+        app.jump_selection(true);
+        assert_eq!(app.selected, Some(7));
+    }
 
     fn app_with(n: usize) -> TagGuiApp {
         let mut app = TagGuiApp::new(Settings::default());

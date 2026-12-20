@@ -90,6 +90,9 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
                     .hint_text("Filter images (e.g. tags:>3 AND ext:png)")
                     .desired_width(280.0),
             );
+            if std::mem::take(&mut app.focus_filter) {
+                filter_response.request_focus();
+            }
             if filter_response.changed() {
                 app.apply_filter();
             }
