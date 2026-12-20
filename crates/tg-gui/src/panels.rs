@@ -72,6 +72,13 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
                 app.health_open = true;
             }
             if ui
+                .button("Duplicates...")
+                .on_hover_text("Find near-duplicate images by comparing their appearance. Changes nothing.")
+                .clicked()
+            {
+                app.dupes_open = true;
+            }
+            if ui
                 .button("Compare Prompts...")
                 .on_hover_text("Caption the same images with two prompts and compare the results.")
                 .clicked()
@@ -1035,6 +1042,162 @@ fn run_controls(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             );
         }
     });
+}
+
+/// Start a near-duplicate scan on a background thread. Each image is hashed
+/// (progress is published through an atomic counter), then the groups are
+/// sent back over a channel that `poll_dupe_job` reads each frame.
+fn start_dupe_scan(ctx: &egui::Context, app: &mut TagGuiApp) {
+    if app.dupes_job.is_some() || app.images.is_empty() {
+        return;
+    }
+    let paths: Vec<(usize, std::path::PathBuf)> = app
+        .images
+        .iter()
+        .enumerate()
+        .map(|(index, image)| (index, image.path.clone()))
+        .collect();
+    let total = paths.len();
+    let max_distance = app.dupes_max_distance;
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let worker_done = std::sync::Arc::clone(&done);
+    let worker_cancel = std::sync::Arc::clone(&cancel);
+    let worker_ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let mut hashes = Vec::with_capacity(paths.len());
+        for (index, path) in paths {
+            if worker_cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            if let Some(hash) = tg_core::dupes::dhash_file(&path) {
+                hashes.push((index, hash));
+            }
+            worker_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            worker_ctx.request_repaint();
+        }
+        let groups = tg_core::dupes::group_similar(&hashes, max_distance);
+        let _ = sender.send(groups);
+        worker_ctx.request_repaint();
+    });
+    app.dupes_groups.clear();
+    app.dupes_job = Some(crate::app::DupeJob {
+        done,
+        total,
+        cancel,
+        result: receiver,
+    });
+}
+
+/// Collect the result of a finished near-duplicate scan, if there is one.
+fn poll_dupe_job(app: &mut TagGuiApp) {
+    let Some(job) = app.dupes_job.as_ref() else {
+        return;
+    };
+    match job.result.try_recv() {
+        Ok(groups) => {
+            app.dupes_groups = groups;
+            app.dupes_job = None;
+        }
+        // The worker stopped without a result (cancelled or it panicked).
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => app.dupes_job = None,
+        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+    }
+}
+
+/// Near-duplicate window (report only): a difference threshold, a run
+/// button that hashes the loaded images in the background, and the groups
+/// found. Clicking a file name selects that image.
+pub fn dupes_window(ctx: &egui::Context, app: &mut TagGuiApp) {
+    // Poll even while the window is closed, so a finished scan is collected.
+    poll_dupe_job(app);
+    if app.dupes_job.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    if !app.dupes_open {
+        return;
+    }
+    let mut is_open = app.dupes_open;
+    let mut clicked = None;
+    let mut start = false;
+    egui::Window::new("Near-duplicate images")
+        .id(egui::Id::new("near_duplicates"))
+        .default_width(560.0)
+        .open(&mut is_open)
+        .show(ctx, |ui| {
+            ui.label("Report only - files are never changed.");
+            egui::Grid::new("dupes_options")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    ui.label("Max difference (0 = identical, 6 = near-identical)");
+                    ui.add(egui::DragValue::new(&mut app.dupes_max_distance).range(0..=16));
+                    ui.end_row();
+                });
+            let running = app.dupes_job.is_some();
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !running && !app.images.is_empty(),
+                        egui::Button::new("Find duplicates"),
+                    )
+                    .on_hover_text("Compare every loaded image. Nothing is modified.")
+                    .clicked()
+                {
+                    start = true;
+                }
+                if let Some(job) = app.dupes_job.as_ref() {
+                    let done = job.done.load(std::sync::atomic::Ordering::Relaxed);
+                    ui.label(format!("Hashing {}/{}...", done, job.total));
+                }
+            });
+            ui.separator();
+            if app.dupes_job.is_none() && app.dupes_groups.is_empty() {
+                ui.label("No groups listed. Find duplicates scans the loaded images.");
+            } else if app.dupes_job.is_none() {
+                ui.label(format!(
+                    "{} groups of similar images",
+                    app.dupes_groups.len()
+                ));
+            }
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height(300.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for (group_number, group) in app.dupes_groups.iter().enumerate() {
+                        ui.strong(format!(
+                            "Group {}: {} images",
+                            group_number + 1,
+                            group.len()
+                        ));
+                        for &index in group {
+                            let name = app
+                                .images
+                                .get(index)
+                                .and_then(|image| image.path.file_name())
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| String::from("?"));
+                            if ui
+                                .selectable_label(app.selected == Some(index), name)
+                                .clicked()
+                            {
+                                clicked = Some(index);
+                            }
+                        }
+                        ui.add_space(4.0);
+                    }
+                });
+        });
+    app.dupes_open = is_open;
+    if start {
+        start_dupe_scan(ctx, app);
+    }
+    if let Some(index) = clicked {
+        if index < app.images.len() {
+            app.select(index);
+        }
+    }
 }
 
 /// Dataset health window (report only): thresholds, a run button, a

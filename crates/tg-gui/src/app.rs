@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
@@ -15,6 +15,18 @@ use tg_core::image_entry::ImageEntry;
 use tg_core::settings::Settings;
 use tg_core::sidecar;
 use tg_core::tags::{add_caption_to_tags, CaptionPosition};
+
+/// A running near-duplicate scan (report only). The worker hashes every
+/// image, then sends back the groups of similar image indices.
+pub struct DupeJob {
+    /// Images hashed so far, out of `total`.
+    pub done: Arc<AtomicUsize>,
+    pub total: usize,
+    /// Set when the folder changes so the worker stops and its results are
+    /// dropped (they would hold stale indices).
+    pub cancel: Arc<AtomicBool>,
+    pub result: mpsc::Receiver<Vec<Vec<usize>>>,
+}
 
 /// A captioning result arriving from a worker thread.
 pub struct CaptionResult {
@@ -226,6 +238,13 @@ pub struct TagGuiApp {
     pub health_open: bool,
     pub health_options: tg_core::health::HealthOptions,
     pub health_issues: Vec<tg_core::health::Issue>,
+    /// Near-duplicate window (report only): open flag, the maximum Hamming
+    /// distance for a match, the running scan (if any) and the groups found
+    /// by the last scan (cleared when a folder is opened).
+    pub dupes_open: bool,
+    pub dupes_max_distance: u32,
+    pub dupes_job: Option<DupeJob>,
+    pub dupes_groups: Vec<Vec<usize>>,
     /// Convert Images dialog state.
     pub convert: crate::convert::ConvertState,
     /// Model Chains dialog state.
@@ -358,6 +377,10 @@ impl TagGuiApp {
             health_open: false,
             health_options: Default::default(),
             health_issues: Vec::new(),
+            dupes_open: false,
+            dupes_max_distance: 4,
+            dupes_job: None,
+            dupes_groups: Vec::new(),
             chain: crate::chains::ChainState::default(),
             ai_compare: crate::ai_compare::AiCompareState::default(),
             caption_confirm_runs_chain: false,
@@ -450,6 +473,7 @@ impl TagGuiApp {
                 self.thumbnails.clear();
                 // Health results hold indices into `images`: stale now.
                 self.health_issues.clear();
+                self.clear_dupe_results();
                 self.viewer_image = None;
                 self.selected = None;
                 self.multi_selected.clear();
@@ -500,6 +524,7 @@ impl TagGuiApp {
                 self.thumbnails.clear();
                 // Health results hold indices into `images`: stale now.
                 self.health_issues.clear();
+                self.clear_dupe_results();
                 self.viewer_image = None;
                 self.selected = None;
                 self.multi_selected.clear();
@@ -619,6 +644,15 @@ impl TagGuiApp {
             self.select_anchor = Some(index);
             self.select(index);
         }
+    }
+
+    /// Drop near-duplicate results and stop any running scan: its indices
+    /// refer to the previous folder's image list.
+    pub fn clear_dupe_results(&mut self) {
+        if let Some(job) = self.dupes_job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+        self.dupes_groups.clear();
     }
 
     pub fn select(&mut self, index: usize) {
@@ -1625,6 +1659,7 @@ impl eframe::App for TagGuiApp {
         super::convert::summary_window(ctx, self);
         super::compare::window(ctx, self);
         super::panels::health_window(ctx, self);
+        super::panels::dupes_window(ctx, self);
         super::chains::window(ctx, self);
         super::ai_compare::window(ctx, self);
         super::settings_dialog::settings_window(ctx, self);
