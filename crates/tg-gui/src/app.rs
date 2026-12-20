@@ -3,10 +3,12 @@
 //! (right), Auto-Captioner settings (right, below).
 
 use std::collections::{HashSet, VecDeque};
+use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use egui::{ColorImage, Key, TextureHandle, TextureOptions};
 use tg_caption::hf;
@@ -47,10 +49,52 @@ pub struct CaptionFailure {
     pub error: String,
 }
 
-/// A thumbnail decoded on a worker thread.
+/// Most thumbnail textures kept at once; the rest are evicted farthest
+/// from the list's first visible image (see `indices_to_evict`).
+pub const THUMB_CACHE_MAX: usize = 800;
+
+/// How long a decode worker sleeps when its queue is empty.
+const WORKER_IDLE_SLEEP: Duration = Duration::from_millis(25);
+
+/// A thumbnail decode result from a worker thread. `image` is `None` when
+/// the file could not be decoded, so the index leaves the pending set.
 struct LoadedThumbnail {
+    generation: u64,
     index: usize,
-    image: ColorImage,
+    image: Option<ColorImage>,
+}
+
+/// A queued thumbnail decode: (generation, image index, file path).
+type ThumbRequest = (u64, usize, PathBuf);
+
+/// Whether a thumbnail result belongs to the folder currently shown.
+pub fn accept_thumbnail(current: u64, loaded: u64) -> bool {
+    current == loaded
+}
+
+/// Whether a queued request belongs to an earlier folder and can be skipped.
+fn is_stale_request(request: u64, current: u64) -> bool {
+    request < current
+}
+
+/// The cached thumbnail indices to evict so that at most `max` remain,
+/// farthest from `focus` first. Ties on distance go to the higher index,
+/// so the result is deterministic. Nothing is evicted at or under the cap.
+pub fn indices_to_evict(cached: &[usize], focus: usize, max: usize) -> Vec<usize> {
+    if cached.len() <= max {
+        return Vec::new();
+    }
+    let mut ranked: Vec<(usize, usize)> = cached
+        .iter()
+        .map(|&index| (index.abs_diff(focus), index))
+        .collect();
+    // Ascending by (distance, index): the farthest entries sort last.
+    ranked.sort_unstable();
+    ranked
+        .into_iter()
+        .skip(max)
+        .map(|(_, index)| index)
+        .collect()
 }
 
 /// A full-size image decoded on a worker thread.
@@ -119,7 +163,26 @@ pub struct TagGuiApp {
     pending_thumbnails: mpsc::Receiver<LoadedThumbnail>,
     pending_viewer: mpsc::Receiver<LoadedViewerImage>,
     viewer_requests: Arc<Mutex<VecDeque<(usize, PathBuf)>>>,
-    thumbnail_requests: Arc<Mutex<VecDeque<(usize, PathBuf)>>>,
+    thumbnail_requests: Arc<Mutex<VecDeque<ThumbRequest>>>,
+    /// Bumped on every folder change; results and queued requests from an
+    /// older generation are dropped. `thumb_generation_shared` mirrors it
+    /// for the workers, which skip stale requests before decoding.
+    thumb_generation: u64,
+    thumb_generation_shared: Arc<AtomicU64>,
+    /// Image indices requested but not yet delivered (queued or decoding).
+    thumb_pending: HashSet<usize>,
+    /// Image index of the first visible list row; eviction keeps the
+    /// thumbnails nearest to it.
+    pub thumb_focus: usize,
+    /// Row range the list showed last frame (in rows, not images).
+    pub list_shown_rows: Range<usize>,
+    /// Set by keyboard selection moves; the list scrolls the selected row
+    /// into view on its next frame if it is off screen.
+    pub scroll_to_selected: bool,
+    /// Decode workers are started on the first pump, once a context exists.
+    decode_workers_started: bool,
+    /// Set on drop so the persistent decode workers exit.
+    decode_shutdown: Arc<AtomicBool>,
     // Viewer transform.
     pub zoom: f32,
     /// View menu: side panels can be hidden to give the viewer more room.
@@ -307,6 +370,14 @@ impl TagGuiApp {
             pending_viewer: viewer_rx,
             viewer_requests: Arc::new(Mutex::new(VecDeque::new())),
             thumbnail_requests: Arc::new(Mutex::new(VecDeque::new())),
+            thumb_generation: 0,
+            thumb_generation_shared: Arc::new(AtomicU64::new(0)),
+            thumb_pending: HashSet::new(),
+            thumb_focus: 0,
+            list_shown_rows: 0..0,
+            scroll_to_selected: false,
+            decode_workers_started: false,
+            decode_shutdown: Arc::new(AtomicBool::new(false)),
             zoom: 1.0,
             show_presets,
             show_tags,
@@ -482,7 +553,7 @@ impl TagGuiApp {
                 let count = images.len();
                 self.images = images;
                 self.folder = Some(folder.clone());
-                self.thumbnails.clear();
+                self.reset_thumbnails();
                 // Health results hold indices into `images`: stale now.
                 self.health_issues.clear();
                 self.clear_dupe_results();
@@ -502,14 +573,67 @@ impl TagGuiApp {
                 let _ = self
                     .settings
                     .save(&tg_core::settings::default_config_path());
-                // Queue thumbnails for decoding, oldest selections first.
-                let requests: Vec<(usize, PathBuf)> = (0..self.images.len())
-                    .map(|index| (index, self.images[index].path.clone()))
-                    .collect();
-                *self.thumbnail_requests.lock().unwrap() = requests.into_iter().collect();
+                // Thumbnails are requested on demand by the list as rows
+                // scroll into view (see `request_thumbnails`).
             }
             Err(error) => self.log(format!("Failed to open folder: {error}")),
         }
+    }
+
+    /// Start a new thumbnail generation: forget the cached, queued and
+    /// pending thumbnails of the previous image list.
+    fn reset_thumbnails(&mut self) {
+        self.thumb_generation += 1;
+        self.thumb_generation_shared
+            .store(self.thumb_generation, Ordering::Relaxed);
+        self.thumbnails.clear();
+        self.thumbnail_requests.lock().unwrap().clear();
+        self.thumb_pending.clear();
+        self.thumb_focus = 0;
+        self.list_shown_rows = 0..0;
+    }
+
+    /// Ask for thumbnails of the given image indices (the rows the list
+    /// shows, plus a prefetch margin). Indices already cached or already
+    /// pending are skipped. Queued requests that are not in `indices` any
+    /// more are dropped, so fast scrolling does not leave a backlog. The
+    /// queue is ordered as given, so the first index decodes first.
+    pub fn request_thumbnails(&mut self, indices: impl Iterator<Item = usize>) {
+        let len = self.images.len();
+        let mut wanted: Vec<usize> = Vec::new();
+        let mut seen = HashSet::new();
+        for index in indices {
+            if index < len && seen.insert(index) {
+                wanted.push(index);
+            }
+        }
+        let queue_handle = self.thumbnail_requests.clone();
+        let mut queue = queue_handle.lock().unwrap();
+        // Existing queued requests, keyed by index so they can be reused.
+        let mut queued: std::collections::HashMap<usize, ThumbRequest> = queue
+            .drain(..)
+            .map(|request| (request.1, request))
+            .collect();
+        let mut rebuilt: VecDeque<ThumbRequest> = VecDeque::with_capacity(wanted.len());
+        for index in wanted {
+            if self.thumbnails.contains_key(&index) {
+                continue;
+            }
+            if let Some(request) = queued.remove(&index) {
+                rebuilt.push_back(request);
+            } else if self.thumb_pending.insert(index) {
+                rebuilt.push_back((
+                    self.thumb_generation,
+                    index,
+                    self.images[index].path.clone(),
+                ));
+            }
+        }
+        // Whatever is left was queued but no longer wanted: drop it.
+        for index in queued.into_keys() {
+            self.thumb_pending.remove(&index);
+        }
+        *queue = rebuilt;
     }
 
     /// Rescan the current folder after a Convert Images run so the new
@@ -534,7 +658,7 @@ impl TagGuiApp {
             Ok(images) => {
                 let count = images.len();
                 self.images = images;
-                self.thumbnails.clear();
+                self.reset_thumbnails();
                 // Health results hold indices into `images`: stale now.
                 self.health_issues.clear();
                 self.clear_dupe_results();
@@ -548,10 +672,6 @@ impl TagGuiApp {
                     "Converted: reloaded {count} images from {}",
                     folder.display()
                 ));
-                let requests: Vec<(usize, PathBuf)> = (0..self.images.len())
-                    .map(|index| (index, self.images[index].path.clone()))
-                    .collect();
-                *self.thumbnail_requests.lock().unwrap() = requests.into_iter().collect();
             }
             Err(error) => self.log(format!("Failed to reload folder: {error}")),
         }
@@ -760,6 +880,7 @@ impl TagGuiApp {
         let new_position =
             (position as isize + offset).clamp(0, self.visible_indices.len() as isize - 1) as usize;
         if let Some(&new_index) = self.visible_indices.get(new_position) {
+            self.scroll_to_selected = true;
             self.select(new_index);
         }
     }
@@ -772,6 +893,7 @@ impl TagGuiApp {
             self.visible_indices.first()
         };
         if let Some(&index) = target {
+            self.scroll_to_selected = true;
             self.select(index);
         }
     }
@@ -1471,12 +1593,28 @@ impl TagGuiApp {
         }
         // Thumbnails.
         while let Ok(loaded) = self.pending_thumbnails.try_recv() {
+            if !accept_thumbnail(self.thumb_generation, loaded.generation) {
+                continue; // decoded for a folder that is no longer open
+            }
+            self.thumb_pending.remove(&loaded.index);
+            let Some(image) = loaded.image else {
+                continue; // undecodable: stays uncached, not re-requested
+            };
             let handle = ctx.load_texture(
                 format!("thumb{}", loaded.index),
-                loaded.image,
+                image,
                 TextureOptions::default(),
             );
             self.thumbnails.insert(loaded.index, handle);
+        }
+        if self.thumbnails.len() > THUMB_CACHE_MAX {
+            let cached: Vec<usize> = self.thumbnails.keys().copied().collect();
+            for index in indices_to_evict(&cached, self.thumb_focus, THUMB_CACHE_MAX) {
+                self.thumbnails.remove(&index);
+            }
+        }
+        if !self.thumb_pending.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
         // Full viewer image.
         while let Ok(loaded) = self.pending_viewer.try_recv() {
@@ -1510,65 +1648,113 @@ impl TagGuiApp {
                 self.finish_caption_run(all_reported);
             }
         }
-        // Kick background decode jobs.
-        self.pump_decode_queues();
+        // Kick background decode jobs (persistent workers, started once).
+        self.pump_decode_queues(ctx);
     }
 
-    fn pump_decode_queues(&mut self) {
-        let thumbnail_sender = self.thumbnail_sender.clone();
-        let thumbnail_requests = self.thumbnail_requests.clone();
-        thread::spawn(move || {
-            while let Some((index, path)) = thumbnail_requests.lock().unwrap().pop_front() {
-                if let Ok(image) = tg_core::imageio::open_image(&path) {
+    /// Start the persistent decode workers the first time there is a
+    /// context to wake the UI with. Later calls do nothing.
+    fn pump_decode_queues(&mut self, ctx: &egui::Context) {
+        if self.decode_workers_started {
+            return;
+        }
+        self.decode_workers_started = true;
+        let thumbnail_workers = thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(2)
+            .clamp(1, 4);
+        for _ in 0..thumbnail_workers {
+            self.spawn_thumbnail_worker(ctx);
+        }
+        self.spawn_viewer_worker(ctx);
+    }
+
+    fn spawn_thumbnail_worker(&self, ctx: &egui::Context) {
+        let sender = self.thumbnail_sender.clone();
+        let requests = self.thumbnail_requests.clone();
+        let current = self.thumb_generation_shared.clone();
+        let shutdown = self.decode_shutdown.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || loop {
+            if shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+            // The lock is held only for the pop, never while decoding.
+            let next = requests.lock().unwrap().pop_front();
+            let Some((generation, index, path)) = next else {
+                thread::sleep(WORKER_IDLE_SLEEP);
+                continue;
+            };
+            if is_stale_request(generation, current.load(Ordering::Relaxed)) {
+                continue; // queued for a folder that is no longer open
+            }
+            let image = match tg_core::imageio::open_image(&path) {
+                Ok(image) => {
                     // EXIF orientation (the Python app rotates per the tag).
                     let orientation = crate::extras::exif_orientation(&path);
                     let mut rgba = image.to_rgba8();
                     crate::extras::apply_orientation(&mut rgba, orientation);
                     let rgba = image::imageops::thumbnail(&rgba, 200, 200);
-                    let color_image = ColorImage::from_rgba_unmultiplied(
+                    Some(ColorImage::from_rgba_unmultiplied(
                         [rgba.width() as usize, rgba.height() as usize],
                         rgba.as_raw(),
-                    );
-                    let Some(sender) = thumbnail_sender.as_ref() else {
-                        return; // app closed
-                    };
-                    if sender
-                        .send(LoadedThumbnail {
-                            index,
-                            image: color_image,
-                        })
-                        .is_err()
-                    {
-                        return; // app closed
-                    }
+                    ))
                 }
+                Err(_) => None,
+            };
+            let Some(sender) = sender.as_ref() else {
+                return; // app closed
+            };
+            if sender
+                .send(LoadedThumbnail {
+                    generation,
+                    index,
+                    image,
+                })
+                .is_err()
+            {
+                return; // app closed
             }
+            ctx.request_repaint();
         });
-        let viewer_sender = self.viewer_sender.clone();
-        let viewer_requests = self.viewer_requests.clone();
-        thread::spawn(move || {
-            while let Some((index, path)) = viewer_requests.lock().unwrap().pop_front() {
-                if let Ok(image) = tg_core::imageio::open_image(&path) {
-                    let orientation = crate::extras::exif_orientation(&path);
-                    let mut rgba = image.to_rgba8();
-                    crate::extras::apply_orientation(&mut rgba, orientation);
-                    let color_image = ColorImage::from_rgba_unmultiplied(
-                        [rgba.width() as usize, rgba.height() as usize],
-                        rgba.as_raw(),
-                    );
-                    let Some(sender) = viewer_sender.as_ref() else {
-                        return; // app closed
-                    };
-                    if sender
-                        .send(LoadedViewerImage {
-                            index,
-                            image: color_image,
-                        })
-                        .is_err()
-                    {
-                        return; // app closed
-                    }
+    }
+
+    fn spawn_viewer_worker(&self, ctx: &egui::Context) {
+        let sender = self.viewer_sender.clone();
+        let requests = self.viewer_requests.clone();
+        let shutdown = self.decode_shutdown.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || loop {
+            if shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+            // The lock is held only for the pop, never while decoding.
+            let next = requests.lock().unwrap().pop_front();
+            let Some((index, path)) = next else {
+                thread::sleep(WORKER_IDLE_SLEEP);
+                continue;
+            };
+            if let Ok(image) = tg_core::imageio::open_image(&path) {
+                let orientation = crate::extras::exif_orientation(&path);
+                let mut rgba = image.to_rgba8();
+                crate::extras::apply_orientation(&mut rgba, orientation);
+                let color_image = ColorImage::from_rgba_unmultiplied(
+                    [rgba.width() as usize, rgba.height() as usize],
+                    rgba.as_raw(),
+                );
+                let Some(sender) = sender.as_ref() else {
+                    return; // app closed
+                };
+                if sender
+                    .send(LoadedViewerImage {
+                        index,
+                        image: color_image,
+                    })
+                    .is_err()
+                {
+                    return; // app closed
                 }
+                ctx.request_repaint();
             }
         });
     }
@@ -1715,6 +1901,13 @@ pub fn next_unreviewed(
         .find(|index| !reviewed.contains(index) && !flagged.contains(index))
 }
 
+impl Drop for TagGuiApp {
+    fn drop(&mut self) {
+        // The persistent decode workers poll this and exit.
+        self.decode_shutdown.store(true, Ordering::Relaxed);
+    }
+}
+
 impl eframe::App for TagGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         super::settings_dialog::apply_appearance(ctx, self);
@@ -1811,6 +2004,125 @@ impl eframe::App for TagGuiApp {
         let _ = self
             .settings
             .save(&tg_core::settings::default_config_path());
+    }
+}
+
+#[cfg(test)]
+mod thumbnail_tests {
+    use super::*;
+
+    #[test]
+    fn nothing_evicted_at_or_under_cap() {
+        let cached: Vec<usize> = (0..5).collect();
+        assert!(indices_to_evict(&cached, 0, 5).is_empty());
+        assert!(indices_to_evict(&cached, 0, 10).is_empty());
+        assert!(indices_to_evict(&[], 0, 0).is_empty());
+    }
+
+    #[test]
+    fn evicts_farthest_from_focus() {
+        // Focus 10. Distances: 0->10, 8->2, 9->1, 10->0, 11->1, 12->2.
+        // Keeping the three nearest (10, 9, 11) evicts 0, 8 and 12.
+        let cached = [0, 8, 9, 10, 11, 12];
+        let mut evicted = indices_to_evict(&cached, 10, 3);
+        evicted.sort_unstable();
+        assert_eq!(evicted, vec![0, 8, 12]);
+    }
+
+    #[test]
+    fn eviction_ties_are_deterministic() {
+        // Focus 2: indices 1 and 3 are both at distance 1. Keeping one
+        // evicts the higher index, every time.
+        let cached = [3, 1];
+        assert_eq!(indices_to_evict(&cached, 2, 1), vec![3]);
+        assert_eq!(indices_to_evict(&cached, 2, 1), vec![3]);
+    }
+
+    #[test]
+    fn stale_results_are_rejected() {
+        assert!(accept_thumbnail(3, 3));
+        assert!(!accept_thumbnail(3, 2));
+        assert!(!accept_thumbnail(3, 4));
+        assert!(is_stale_request(2, 3));
+        assert!(!is_stale_request(3, 3));
+    }
+
+    fn app_with(n: usize) -> TagGuiApp {
+        let mut app = TagGuiApp::new(Settings::default());
+        app.images = (0..n)
+            .map(|i| ImageEntry {
+                path: PathBuf::from(format!("/nonexistent/{i}.png")),
+                dimensions: None,
+                tags: Vec::new(),
+                file_size: None,
+                has_caption_file: false,
+                thumbnail: None,
+            })
+            .collect();
+        app.visible_indices = (0..n).collect();
+        app
+    }
+
+    fn queued(app: &TagGuiApp) -> Vec<usize> {
+        app.thumbnail_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|request| request.1)
+            .collect()
+    }
+
+    #[test]
+    fn requests_are_queued_front_first() {
+        let mut app = app_with(10);
+        app.request_thumbnails([4, 5, 6].into_iter());
+        assert_eq!(queued(&app), vec![4, 5, 6]);
+        assert!(app.thumb_pending.contains(&4));
+        assert!(app.thumb_pending.contains(&6));
+    }
+
+    #[test]
+    fn requests_skip_pending_and_out_of_range() {
+        let mut app = app_with(10);
+        app.request_thumbnails([1, 2].into_iter());
+        // 1 and 2 are pending (not cached), 42 is out of range.
+        app.request_thumbnails([1, 2, 3, 42].into_iter());
+        assert_eq!(queued(&app), vec![1, 2, 3]);
+        assert_eq!(app.thumb_pending.len(), 3);
+    }
+
+    #[test]
+    fn requests_skip_cached() {
+        let mut app = app_with(4);
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture("t", ColorImage::example(), TextureOptions::default());
+        app.thumbnails.insert(0, texture);
+        app.request_thumbnails([0, 1].into_iter());
+        assert_eq!(queued(&app), vec![1]);
+    }
+
+    #[test]
+    fn new_wanted_set_drops_stale_queue_entries() {
+        let mut app = app_with(10);
+        app.request_thumbnails([0, 1, 2, 3].into_iter());
+        assert_eq!(queued(&app), vec![0, 1, 2, 3]);
+        // Scrolled away: only 7 and 8 are wanted now.
+        app.request_thumbnails([7, 8].into_iter());
+        assert_eq!(queued(&app), vec![7, 8]);
+        assert!(!app.thumb_pending.contains(&0));
+        assert!(app.thumb_pending.contains(&7));
+        assert_eq!(app.thumb_pending.len(), 2);
+    }
+
+    #[test]
+    fn folder_change_clears_queue_and_pending() {
+        let mut app = app_with(5);
+        app.request_thumbnails([0, 1].into_iter());
+        let before = app.thumb_generation;
+        app.reset_thumbnails();
+        assert_eq!(app.thumb_generation, before + 1);
+        assert!(queued(&app).is_empty());
+        assert!(app.thumb_pending.is_empty());
     }
 }
 
