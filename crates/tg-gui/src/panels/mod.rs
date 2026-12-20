@@ -6,6 +6,7 @@ use std::ops::Range;
 use egui::{Color32, Vec2};
 
 use crate::app::TagGuiApp;
+use crate::layout::{SideTab, TinyTab};
 
 mod image_list;
 mod viewer;
@@ -78,6 +79,52 @@ fn run_tool(app: &mut TagGuiApp, action: ToolAction) {
     }
 }
 
+/// The width a side panel had at the end of the last frame, if it has been
+/// shown before.
+fn last_panel_width(ctx: &egui::Context, id: &str) -> Option<f32> {
+    egui::containers::panel::PanelState::load(ctx, egui::Id::new(id))
+        .map(|state| state.rect.width())
+}
+
+/// The central panel's frame takes 8 points on each side, which the viewer's
+/// minimum width does not count; the compact layout reserves it.
+const CENTRAL_FRAME_MARGINS: f32 = 16.0;
+
+/// The minimum total width of the side panels other than `own` (the panel
+/// with id `own_id` and minimum `own_min`). In the compact layout the image
+/// list and the tabbed panel count at the width they had last frame, since
+/// either may have been dragged wider; the wide layout uses the minimums.
+pub fn beside_min_total(ctx: &egui::Context, app: &TagGuiApp, own_id: &str, own_min: f32) -> f32 {
+    let plan = &app.panel_plan;
+    let mut total = crate::layout::plan_side_min_total(plan) - own_min;
+    if plan.tabbed_right {
+        let (other, other_min) = match own_id {
+            "image_list" => ("right_tabs", crate::layout::CAPTIONER_MIN_WIDTH),
+            "right_tabs" => ("image_list", crate::layout::IMAGE_LIST_MIN_WIDTH),
+            _ => return total,
+        };
+        let actual = last_panel_width(ctx, other).unwrap_or(other_min);
+        total += actual.max(other_min) - other_min + CENTRAL_FRAME_MARGINS;
+    }
+    total
+}
+
+/// Makes `tab` the visible tab when a right-hand panel is switched on in
+/// the compact or tiny layout, so the panel just turned on is the one shown.
+fn focus_side_tab(app: &mut TagGuiApp, tab: SideTab) {
+    use crate::layout::LayoutMode;
+    match app.layout_mode {
+        LayoutMode::Wide => {}
+        LayoutMode::Compact => app.side_tab = tab,
+        LayoutMode::Tiny => {
+            app.tiny_tab = match tab {
+                SideTab::Tags => TinyTab::Tags,
+                SideTab::Caption => TinyTab::Caption,
+            };
+        }
+    }
+}
+
 /// Top bar: folder opening, the filter input, and counters. Narrow windows
 /// move the secondary tools into a "Tools" menu and drop the folder path.
 pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
@@ -109,10 +156,28 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
                 });
             });
             ui.menu_button("View", |ui| {
+                if app.layout_mode != crate::layout::LayoutMode::Wide {
+                    ui.weak("Compact layout: panels share space; tabs switch between them");
+                    ui.separator();
+                }
                 ui.checkbox(&mut app.show_presets, "Tag presets");
-                ui.checkbox(&mut app.show_tags, "Tag editor");
-                ui.checkbox(&mut app.show_captioner, "Auto-captioner");
+                let tags = ui.checkbox(&mut app.show_tags, "Tag editor");
+                if tags.changed() && app.show_tags {
+                    focus_side_tab(app, SideTab::Tags);
+                }
+                let captioner = ui.checkbox(&mut app.show_captioner, "Auto-captioner");
+                if captioner.changed() && app.show_captioner {
+                    focus_side_tab(app, SideTab::Caption);
+                }
                 ui.checkbox(&mut app.show_dataset, "Dataset statistics");
+                ui.separator();
+                if ui.button("Show all panels").clicked() {
+                    app.show_presets = true;
+                    app.show_tags = true;
+                    app.show_captioner = true;
+                    app.show_dataset = true;
+                    ui.close();
+                }
             });
             if ui
                 .button("Settings...")
@@ -190,63 +255,63 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
 
 /// Right panel: the tag editor for the selected image.
 pub fn tag_editor(ctx: &egui::Context, app: &mut TagGuiApp) {
-    let others_min =
-        crate::layout::visible_side_min_total(app.show_presets, app.show_tags, app.show_captioner)
-            - crate::layout::TAG_EDITOR_MIN_WIDTH;
+    let others_min = beside_min_total(ctx, app, "tag_editor", crate::layout::TAG_EDITOR_MIN_WIDTH);
     let max_width = crate::layout::side_panel_max_width(ctx.content_rect().width(), others_min);
     egui::SidePanel::right("tag_editor")
         .resizable(true)
         .default_width(300.0_f32.min(max_width))
         .min_width(crate::layout::TAG_EDITOR_MIN_WIDTH.min(max_width))
         .max_width(max_width)
-        .show(ctx, |ui| {
-            ui.heading("Tags");
-            if app.selected.is_none() {
-                ui.label("No image selected.");
-                return;
-            }
-            // Commit on change (the Python app writes on every change);
-            // the parse handles separator splitting and trimming.
-            let response =
-                ui.add(egui::TextEdit::multiline(&mut app.tag_edit_text).desired_rows(6));
-            if response.changed() {
-                app.commit_tag_edit();
-            }
-            // Danbooru autocomplete (Python app's tag autocomplete).
-            let mut extras = std::mem::take(&mut app.extras);
-            let clicked = crate::extras::autocomplete_popup(ui, app, &mut extras);
-            app.extras = extras;
-            if clicked {
-                app.commit_tag_edit();
-            }
-            ui.separator();
-            crate::tag_list::tag_list_ui(ui, app);
-            ui.separator();
-            let tag_count = app
-                .selected
-                .and_then(|index| app.images.get(index))
-                .map(|image| image.tags.len())
-                .unwrap_or(0);
-            if app.token_counter.is_none() {
-                app.token_counter = tg_core::filter::TokenCounter::bundled().ok();
-            }
-            if let (Some(counter), Some(index)) = (&app.token_counter, app.selected) {
-                let caption = app.images[index]
-                    .tags
-                    .join(&app.settings.effective_tag_separator());
-                let tokens = counter.token_count(&caption);
-                let text = format!("{tokens} / {} tokens", tg_core::stats::MAX_TOKEN_COUNT);
-                if tokens > tg_core::stats::MAX_TOKEN_COUNT {
-                    ui.colored_label(ui.visuals().error_fg_color, text);
-                } else {
-                    ui.label(text);
-                }
-            }
-            ui.label(format!(
-                "{tag_count} tags - saved to the .txt sidecar \
+        .show(ctx, |ui| tag_editor_body(ui, app));
+}
+
+/// The tag editor's contents, shared by the side panel and the tabs.
+pub fn tag_editor_body(ui: &mut egui::Ui, app: &mut TagGuiApp) {
+    ui.heading("Tags");
+    if app.selected.is_none() {
+        ui.label("No image selected.");
+        return;
+    }
+    // Commit on change (the Python app writes on every change);
+    // the parse handles separator splitting and trimming.
+    let response = ui.add(egui::TextEdit::multiline(&mut app.tag_edit_text).desired_rows(6));
+    if response.changed() {
+        app.commit_tag_edit();
+    }
+    // Danbooru autocomplete (Python app's tag autocomplete).
+    let mut extras = std::mem::take(&mut app.extras);
+    let clicked = crate::extras::autocomplete_popup(ui, app, &mut extras);
+    app.extras = extras;
+    if clicked {
+        app.commit_tag_edit();
+    }
+    ui.separator();
+    crate::tag_list::tag_list_ui(ui, app);
+    ui.separator();
+    let tag_count = app
+        .selected
+        .and_then(|index| app.images.get(index))
+        .map(|image| image.tags.len())
+        .unwrap_or(0);
+    if app.token_counter.is_none() {
+        app.token_counter = tg_core::filter::TokenCounter::bundled().ok();
+    }
+    if let (Some(counter), Some(index)) = (&app.token_counter, app.selected) {
+        let caption = app.images[index]
+            .tags
+            .join(&app.settings.effective_tag_separator());
+        let tokens = counter.token_count(&caption);
+        let text = format!("{tokens} / {} tokens", tg_core::stats::MAX_TOKEN_COUNT);
+        if tokens > tg_core::stats::MAX_TOKEN_COUNT {
+            ui.colored_label(ui.visuals().error_fg_color, text);
+        } else {
+            ui.label(text);
+        }
+    }
+    ui.label(format!(
+        "{tag_count} tags - saved to the .txt sidecar \
                 on every change. Up/Down switches images, Ctrl+Z undoes."
-            ));
-        });
+    ));
 }
 
 /// The failed captions of the last run: retry, copy, and a scrollable list
@@ -301,117 +366,183 @@ fn failures_list(ui: &mut egui::Ui, app: &mut TagGuiApp) {
 /// Right panel (below tags): the Auto-Captioner with backend selection,
 /// per-backend settings, and a model downloader.
 pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
-    let others_min =
-        crate::layout::visible_side_min_total(app.show_presets, app.show_tags, app.show_captioner)
-            - crate::layout::CAPTIONER_MIN_WIDTH;
+    let others_min = beside_min_total(
+        ctx,
+        app,
+        "auto_captioner",
+        crate::layout::CAPTIONER_MIN_WIDTH,
+    );
     let max_width = crate::layout::side_panel_max_width(ctx.content_rect().width(), others_min);
     egui::SidePanel::right("auto_captioner")
         .resizable(true)
         .default_width(320.0_f32.min(max_width))
         .min_width(crate::layout::CAPTIONER_MIN_WIDTH.min(max_width))
         .max_width(max_width)
-        .show(ctx, |ui| {
-            // Start/Stop and progress stay pinned at the bottom so they are
-            // always reachable however long the settings above get.
-            egui::TopBottomPanel::bottom("caption_run").show_inside(ui, |ui| {
-                ui.add_space(4.0);
-                run_controls(ui, app);
-                if !app.caption_failures.is_empty() {
-                    ui.separator();
-                    failures_list(ui, app);
+        .show(ctx, |ui| captioner_body(ui, app));
+}
+
+/// The Auto-Captioner's contents, shared by the side panel and the tabs.
+pub fn captioner_body(ui: &mut egui::Ui, app: &mut TagGuiApp) {
+    // Start/Stop and progress stay pinned at the bottom so they are
+    // always reachable however long the settings above get.
+    egui::TopBottomPanel::bottom("caption_run").show_inside(ui, |ui| {
+        ui.add_space(4.0);
+        run_controls(ui, app);
+        if !app.caption_failures.is_empty() {
+            ui.separator();
+            failures_list(ui, app);
+        }
+        ui.add_space(4.0);
+    });
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.heading("Auto-Captioner");
+            crate::presets::profiles_row(ui, app);
+            ui.horizontal(|ui| {
+                // Python refuses to open the chain dialog while a normal
+                // captioning run shares the model cache.
+                let response =
+                    ui.add_enabled(!app.caption_running, egui::Button::new("Model Chains..."));
+                if response.clicked() {
+                    crate::chains::open(app);
                 }
-                ui.add_space(4.0);
+                let ai_response = ui.add_enabled(
+                    !app.caption_running && !app.chain.running,
+                    egui::Button::new("AI Compare..."),
+                );
+                if ai_response.clicked() {
+                    crate::ai_compare::open(app);
+                }
             });
+            // GPU status line.
+            let build_backend = tg_caption::gpu::gpu_backend();
+            let nvidia_count = app.gpus.iter().filter(|gpu| gpu.is_nvidia).count();
+            let status = if nvidia_count > 0 && build_backend == "cuda" {
+                format!(
+                    "GPU: {} - build: CUDA (offloaded)",
+                    app.gpus
+                        .iter()
+                        .filter(|gpu| gpu.is_nvidia)
+                        .map(|gpu| match gpu.vram_mb {
+                            Some(vram) => {
+                                format!("{} ({} MiB)", gpu.name, vram)
+                            }
+                            None => gpu.name.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            } else if nvidia_count > 0 {
+                "GPU detected, but this build is CPU-only. Re-run \
+                 install.bat for a CUDA build."
+                    .to_string()
+            } else if !app.gpus.is_empty() {
+                format!(
+                    "GPUs: {} - build: {build_backend}",
+                    app.gpus
+                        .iter()
+                        .map(|gpu| gpu.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            } else {
+                format!("No GPU detected - build: {build_backend}")
+            };
+            ui.small(status);
+            let previous_backend = app.backend;
+            egui::ComboBox::from_id_salt("backend")
+                .selected_text(app.backend.as_str())
+                .show_ui(ui, |ui| {
+                    for backend in [
+                        crate::app::CaptionBackend::RemoteApi,
+                        crate::app::CaptionBackend::LocalGguf,
+                        crate::app::CaptionBackend::WdTagger,
+                    ] {
+                        ui.selectable_value(&mut app.backend, backend, backend.as_str());
+                    }
+                });
+            if app.backend != previous_backend {
+                crate::presets::switch_backend_settings(app, previous_backend);
+            }
+            ui.separator();
+            match app.backend {
+                crate::app::CaptionBackend::RemoteApi => {
+                    remote_api_settings(ui, app);
+                    crate::vllm_server::panel(ui, app);
+                }
+                crate::app::CaptionBackend::LocalGguf => {
+                    local_gguf_settings(ui, app);
+                }
+                crate::app::CaptionBackend::WdTagger => {
+                    wd_tagger_settings(ui, app);
+                }
+            }
+            ui.separator();
+            model_manager(ui, app);
+        });
+}
+
+/// Compact layout: one right-hand panel holding the tag editor and the
+/// Auto-Captioner as tabs, so both fit beside the image list and viewer.
+pub fn tabbed_right_panel(ctx: &egui::Context, app: &mut TagGuiApp) {
+    let others_min = beside_min_total(ctx, app, "right_tabs", crate::layout::CAPTIONER_MIN_WIDTH);
+    let max_width = crate::layout::side_panel_max_width(ctx.content_rect().width(), others_min);
+    egui::SidePanel::right("right_tabs")
+        .resizable(true)
+        .default_width(340.0_f32.min(max_width))
+        .min_width(260.0_f32.min(max_width))
+        .max_width(max_width)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut app.side_tab, SideTab::Tags, "Tags");
+                ui.selectable_value(&mut app.side_tab, SideTab::Caption, "Auto-Captioner");
+            });
+            ui.separator();
+            match app.side_tab {
+                SideTab::Tags => {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| tag_editor_body(ui, app));
+                }
+                // The captioner scrolls its own settings and pins its run
+                // controls, so it is not wrapped in a scroll area.
+                SideTab::Caption => captioner_body(ui, app),
+            }
+        });
+}
+
+/// Tiny layout: a tab strip above one page at a time, filling the window.
+pub fn tiny_layout(ctx: &egui::Context, app: &mut TagGuiApp) {
+    egui::TopBottomPanel::top("tiny_tabs").show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            let tabs = [
+                (TinyTab::Viewer, "Viewer", "The selected image."),
+                (TinyTab::Images, "Images", "The image list."),
+                (
+                    TinyTab::Tags,
+                    "Tags",
+                    "The tag editor for the selected image.",
+                ),
+                (TinyTab::Caption, "Caption", "The Auto-Captioner."),
+            ];
+            for (tab, label, tip) in tabs {
+                ui.selectable_value(&mut app.tiny_tab, tab, label)
+                    .on_hover_text(tip);
+            }
+        });
+    });
+    egui::CentralPanel::default().show(ctx, |ui| match app.tiny_tab {
+        // The viewer and the image list manage their own sizing and scrolling.
+        TinyTab::Viewer => viewer_body(ui, app),
+        TinyTab::Images => image_list_body(ui, app),
+        TinyTab::Tags => {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.heading("Auto-Captioner");
-                    crate::presets::profiles_row(ui, app);
-                    ui.horizontal(|ui| {
-                        // Python refuses to open the chain dialog while a normal
-                        // captioning run shares the model cache.
-                        let response = ui.add_enabled(
-                            !app.caption_running,
-                            egui::Button::new("Model Chains..."),
-                        );
-                        if response.clicked() {
-                            crate::chains::open(app);
-                        }
-                        let ai_response = ui.add_enabled(
-                            !app.caption_running && !app.chain.running,
-                            egui::Button::new("AI Compare..."),
-                        );
-                        if ai_response.clicked() {
-                            crate::ai_compare::open(app);
-                        }
-                    });
-                    // GPU status line.
-                    let build_backend = tg_caption::gpu::gpu_backend();
-                    let nvidia_count = app.gpus.iter().filter(|gpu| gpu.is_nvidia).count();
-                    let status = if nvidia_count > 0 && build_backend == "cuda" {
-                        format!(
-                            "GPU: {} - build: CUDA (offloaded)",
-                            app.gpus
-                                .iter()
-                                .filter(|gpu| gpu.is_nvidia)
-                                .map(|gpu| match gpu.vram_mb {
-                                    Some(vram) => {
-                                        format!("{} ({} MiB)", gpu.name, vram)
-                                    }
-                                    None => gpu.name.clone(),
-                                })
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
-                    } else if nvidia_count > 0 {
-                        "GPU detected, but this build is CPU-only. Re-run \
-                 install.bat for a CUDA build."
-                            .to_string()
-                    } else if !app.gpus.is_empty() {
-                        format!(
-                            "GPUs: {} - build: {build_backend}",
-                            app.gpus
-                                .iter()
-                                .map(|gpu| gpu.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
-                    } else {
-                        format!("No GPU detected - build: {build_backend}")
-                    };
-                    ui.small(status);
-                    let previous_backend = app.backend;
-                    egui::ComboBox::from_id_salt("backend")
-                        .selected_text(app.backend.as_str())
-                        .show_ui(ui, |ui| {
-                            for backend in [
-                                crate::app::CaptionBackend::RemoteApi,
-                                crate::app::CaptionBackend::LocalGguf,
-                                crate::app::CaptionBackend::WdTagger,
-                            ] {
-                                ui.selectable_value(&mut app.backend, backend, backend.as_str());
-                            }
-                        });
-                    if app.backend != previous_backend {
-                        crate::presets::switch_backend_settings(app, previous_backend);
-                    }
-                    ui.separator();
-                    match app.backend {
-                        crate::app::CaptionBackend::RemoteApi => {
-                            remote_api_settings(ui, app);
-                            crate::vllm_server::panel(ui, app);
-                        }
-                        crate::app::CaptionBackend::LocalGguf => {
-                            local_gguf_settings(ui, app);
-                        }
-                        crate::app::CaptionBackend::WdTagger => {
-                            wd_tagger_settings(ui, app);
-                        }
-                    }
-                    ui.separator();
-                    model_manager(ui, app);
-                });
-        });
+                .show(ui, |ui| tag_editor_body(ui, app));
+        }
+        TinyTab::Caption => captioner_body(ui, app),
+    });
 }
 
 fn remote_api_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
@@ -1080,9 +1211,12 @@ fn model_manager(ui: &mut egui::Ui, app: &mut TagGuiApp) {
 /// Bottom panel: the captioning log (the Python app's console dock).
 pub fn log_panel(ctx: &egui::Context, app: &mut TagGuiApp) {
     let screen_height = ctx.content_rect().height();
-    let max_height = crate::layout::bottom_panel_max_height(screen_height, 0.25);
+    // The tiny layout gives the console only a sliver of the window.
+    let tiny = app.layout_mode == crate::layout::LayoutMode::Tiny;
+    let (fraction, default_height): (f32, f32) = if tiny { (0.15, 40.0) } else { (0.25, 110.0) };
+    let max_height = crate::layout::bottom_panel_max_height(screen_height, fraction);
     egui::TopBottomPanel::bottom("log")
-        .default_height(110.0_f32.min(max_height))
+        .default_height(default_height.min(max_height))
         .min_height(60.0_f32.min(max_height))
         .max_height(max_height)
         .resizable(true)

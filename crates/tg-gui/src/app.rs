@@ -196,6 +196,12 @@ pub struct TagGuiApp {
     pub show_tags: bool,
     pub show_captioner: bool,
     pub show_dataset: bool,
+    /// Responsive layout: the mode for the window's width, the panels it
+    /// shows this frame, and which tab the compact and tiny layouts show.
+    pub layout_mode: crate::layout::LayoutMode,
+    pub panel_plan: crate::layout::PanelPlan,
+    pub side_tab: crate::layout::SideTab,
+    pub tiny_tab: crate::layout::TinyTab,
     pub pan: egui::Vec2,
     // Captioning run state.
     pub backend: CaptionBackend,
@@ -405,6 +411,10 @@ impl TagGuiApp {
             show_tags,
             show_captioner,
             show_dataset,
+            layout_mode: Default::default(),
+            panel_plan: Default::default(),
+            side_tab: Default::default(),
+            tiny_tab: Default::default(),
             pan: egui::Vec2::ZERO,
             backend: CaptionBackend::RemoteApi,
             api_base_url: String::from("http://127.0.0.1:8000/v1"),
@@ -1480,6 +1490,18 @@ impl eframe::App for TagGuiApp {
             // Keep repainting while a run is in flight.
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+        // Responsive layout: pick the mode for this width, then the panels.
+        let screen = ctx.content_rect();
+        self.layout_mode = crate::layout::layout_mode(screen.width(), self.layout_mode);
+        self.panel_plan = crate::layout::plan_panels(
+            self.layout_mode,
+            self.show_presets,
+            self.show_tags,
+            self.show_captioner,
+            self.show_dataset,
+            screen.height(),
+        );
+        let plan = self.panel_plan;
         super::panels::top_bar(ctx, self);
         // Drop a folder (or a file inside it) onto the window to open it.
         let dropped = ctx.input(|input| input.raw.dropped_files.clone());
@@ -1498,26 +1520,35 @@ impl eframe::App for TagGuiApp {
         let mut extras = std::mem::take(&mut self.extras);
         super::extras::saved_filters_ui(ctx, self, &mut extras);
         self.extras = extras;
-        if self.show_presets {
+        if plan.presets {
             super::presets::presets_panel(ctx, self);
         }
-        super::panels::image_list(ctx, self);
-        if self.show_tags {
+        if plan.image_list {
+            super::panels::image_list(ctx, self);
+        }
+        if plan.tags_panel {
             super::panels::tag_editor(ctx, self);
         }
-        if self.show_captioner {
+        if plan.captioner_panel {
             super::panels::captioner(ctx, self);
+        }
+        if plan.tabbed_right {
+            super::panels::tabbed_right_panel(ctx, self);
         }
         // The extras panel owns the bottom slot; it borrows the app's
         // extras state separately from the app borrow itself.
         let mut extras = std::mem::take(&mut self.extras);
-        if self.show_dataset {
+        if plan.extras {
             super::extras::extras_panel(ctx, self, &mut extras);
         }
         self.extras = extras;
         // The central panel must come after every side/bottom panel so it
         // sizes itself to the space that is actually left over.
-        super::panels::viewer(ctx, self);
+        if plan.tiny_tabs {
+            super::panels::tiny_layout(ctx, self);
+        } else {
+            super::panels::viewer(ctx, self);
+        }
         super::convert::convert_window(ctx, self);
         super::convert::summary_window(ctx, self);
         super::compare::window(ctx, self);

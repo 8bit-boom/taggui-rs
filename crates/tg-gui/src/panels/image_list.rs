@@ -19,9 +19,7 @@ pub fn grid_columns(width: f32) -> usize {
 /// Left panel: the image list with thumbnails, like the Python app's
 /// image list dock.
 pub fn image_list(ctx: &egui::Context, app: &mut TagGuiApp) {
-    let others_min =
-        crate::layout::visible_side_min_total(app.show_presets, app.show_tags, app.show_captioner)
-            - crate::layout::IMAGE_LIST_MIN_WIDTH;
+    let others_min = beside_min_total(ctx, app, "image_list", crate::layout::IMAGE_LIST_MIN_WIDTH);
     let max_width = crate::layout::side_panel_max_width(ctx.content_rect().width(), others_min);
     egui::SidePanel::left("image_list")
         .resizable(true)
@@ -43,7 +41,7 @@ pub fn image_list(ctx: &egui::Context, app: &mut TagGuiApp) {
 
 /// The virtualised rows of the image list. Only the rows on screen (plus
 /// a prefetch margin) are laid out, and their thumbnails are requested.
-fn image_list_body(ui: &mut egui::Ui, app: &mut TagGuiApp) {
+pub fn image_list_body(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     ui.spacing_mut().item_spacing = Vec2::splat(GAP);
     let grid = app.grid_view;
     let total = app.visible_indices.len();

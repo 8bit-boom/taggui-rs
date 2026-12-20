@@ -303,3 +303,281 @@ mod tests {
         assert_eq!(filter_width(f32::INFINITY), 240.0);
     }
 }
+
+/// Window width from which the layout is wide enough for every panel.
+pub const WIDE_MIN_WIDTH: f32 = 1200.0;
+/// Window width from which the layout is compact (side panels share the
+/// space, the right-hand tag editor and captioner become tabs). Narrower
+/// windows get the tiny layout, where one panel at a time fills the window.
+pub const COMPACT_MIN_WIDTH: f32 = 700.0;
+/// Extra width a window needs before it switches back up to a bigger mode,
+/// so that a window being resized slowly does not flicker between modes.
+pub const LAYOUT_HYSTERESIS: f32 = 40.0;
+/// Window height from which the Dataset statistics panel is shown in the
+/// compact layout.
+pub const COMPACT_EXTRAS_MIN_HEIGHT: f32 = 600.0;
+
+/// How the window's panels are arranged for its width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LayoutMode {
+    #[default]
+    Wide,
+    Compact,
+    Tiny,
+}
+
+/// The layout mode for a window `width` points wide, given the mode of the
+/// previous frame. Going to a bigger mode needs the threshold plus
+/// [`LAYOUT_HYSTERESIS`]; going to a smaller one happens below the threshold.
+/// Non-finite widths count as wide.
+pub fn layout_mode(width: f32, prev: LayoutMode) -> LayoutMode {
+    if !width.is_finite() {
+        return LayoutMode::Wide;
+    }
+    let wide_needed = if prev == LayoutMode::Wide {
+        WIDE_MIN_WIDTH
+    } else {
+        WIDE_MIN_WIDTH + LAYOUT_HYSTERESIS
+    };
+    let compact_needed = if prev == LayoutMode::Tiny {
+        COMPACT_MIN_WIDTH + LAYOUT_HYSTERESIS
+    } else {
+        COMPACT_MIN_WIDTH
+    };
+    if width >= wide_needed {
+        LayoutMode::Wide
+    } else if width >= compact_needed {
+        LayoutMode::Compact
+    } else {
+        LayoutMode::Tiny
+    }
+}
+
+/// Which panels the layout shows this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PanelPlan {
+    pub presets: bool,
+    pub image_list: bool,
+    /// The tag editor as its own right-hand panel.
+    pub tags_panel: bool,
+    /// The Auto-Captioner as its own right-hand panel.
+    pub captioner_panel: bool,
+    /// One right-hand panel with Tags and Auto-Captioner tabs.
+    pub tabbed_right: bool,
+    pub extras: bool,
+    /// Tab strip switching between viewer, images, tags and captioner.
+    pub tiny_tabs: bool,
+}
+
+/// Which right-hand tab the compact layout shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SideTab {
+    #[default]
+    Tags,
+    Caption,
+}
+
+/// Which page the tiny layout shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TinyTab {
+    #[default]
+    Viewer,
+    Images,
+    Tags,
+    Caption,
+}
+
+/// The panels to show for a layout mode. In the wide mode they are exactly
+/// the View menu's toggles; the compact mode drops the presets panel and
+/// merges the two right-hand panels into tabs when both are on; the tiny
+/// mode shows one page at a time instead of any side panel.
+pub fn plan_panels(
+    mode: LayoutMode,
+    show_presets: bool,
+    show_tags: bool,
+    show_captioner: bool,
+    show_dataset: bool,
+    screen_height: f32,
+) -> PanelPlan {
+    match mode {
+        LayoutMode::Wide => PanelPlan {
+            presets: show_presets,
+            image_list: true,
+            tags_panel: show_tags,
+            captioner_panel: show_captioner,
+            tabbed_right: false,
+            extras: show_dataset,
+            tiny_tabs: false,
+        },
+        LayoutMode::Compact => {
+            let tabbed_right = show_tags && show_captioner;
+            PanelPlan {
+                presets: false,
+                image_list: true,
+                tags_panel: show_tags && !tabbed_right,
+                captioner_panel: show_captioner && !tabbed_right,
+                tabbed_right,
+                extras: show_dataset && screen_height >= COMPACT_EXTRAS_MIN_HEIGHT,
+                tiny_tabs: false,
+            }
+        }
+        LayoutMode::Tiny => PanelPlan {
+            presets: false,
+            image_list: false,
+            tags_panel: false,
+            captioner_panel: false,
+            tabbed_right: false,
+            extras: false,
+            tiny_tabs: true,
+        },
+    }
+}
+
+/// The sum of the minimum widths of the side panels a plan shows.
+pub fn plan_side_min_total(plan: &PanelPlan) -> f32 {
+    let base = visible_side_min_total(plan.presets, plan.tags_panel, plan.captioner_panel);
+    let base = if plan.image_list {
+        base
+    } else {
+        base - IMAGE_LIST_MIN_WIDTH
+    };
+    if plan.tabbed_right {
+        base + CAPTIONER_MIN_WIDTH
+    } else {
+        base
+    }
+}
+
+#[cfg(test)]
+mod layout_mode_tests {
+    use super::*;
+    use LayoutMode::{Compact, Tiny, Wide};
+
+    fn all_flags() -> [[bool; 4]; 16] {
+        let mut out = [[false; 4]; 16];
+        for (i, flags) in out.iter_mut().enumerate() {
+            for (bit, flag) in flags.iter_mut().enumerate() {
+                *flag = i & (1 << bit) != 0;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn mode_boundaries_going_down() {
+        assert_eq!(layout_mode(1199.9, Wide), Compact);
+        assert_eq!(layout_mode(1200.0, Wide), Wide);
+        assert_eq!(layout_mode(699.9, Compact), Tiny);
+        assert_eq!(layout_mode(700.0, Compact), Compact);
+    }
+
+    #[test]
+    fn mode_hysteresis_going_up() {
+        // Compact -> Wide needs 1240.
+        assert_eq!(layout_mode(1230.0, Compact), Compact);
+        assert_eq!(layout_mode(1239.9, Compact), Compact);
+        assert_eq!(layout_mode(1240.0, Compact), Wide);
+        // Tiny -> Compact needs 740; Tiny -> Wide needs 1240.
+        assert_eq!(layout_mode(730.0, Tiny), Tiny);
+        assert_eq!(layout_mode(740.0, Tiny), Compact);
+        assert_eq!(layout_mode(1230.0, Tiny), Compact);
+        assert_eq!(layout_mode(1240.0, Tiny), Wide);
+    }
+
+    #[test]
+    fn mode_is_stable_inside_the_band() {
+        for width in [700.0, 720.0, 1000.0, 1199.0] {
+            assert_eq!(layout_mode(width, Compact), Compact, "{width}");
+        }
+        for width in [1200.0, 1220.0, 1239.0] {
+            assert_eq!(layout_mode(width, Wide), Wide, "{width}");
+        }
+    }
+
+    #[test]
+    fn mode_non_finite_is_wide() {
+        for prev in [Wide, Compact, Tiny] {
+            assert_eq!(layout_mode(f32::NAN, prev), Wide);
+            assert_eq!(layout_mode(f32::INFINITY, prev), Wide);
+            assert_eq!(layout_mode(f32::NEG_INFINITY, prev), Wide);
+        }
+        assert_eq!(LayoutMode::default(), Wide);
+    }
+
+    #[test]
+    fn wide_plan_is_the_toggles() {
+        for flags in all_flags() {
+            let [presets, tags, captioner, dataset] = flags;
+            let plan = plan_panels(Wide, presets, tags, captioner, dataset, 1000.0);
+            assert_eq!(
+                plan,
+                PanelPlan {
+                    presets,
+                    image_list: true,
+                    tags_panel: tags,
+                    captioner_panel: captioner,
+                    tabbed_right: false,
+                    extras: dataset,
+                    tiny_tabs: false,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn compact_plan_tabs_when_both_right_panels_are_on() {
+        for flags in all_flags() {
+            let [presets, tags, captioner, dataset] = flags;
+            let plan = plan_panels(Compact, presets, tags, captioner, dataset, 900.0);
+            assert!(!plan.presets);
+            assert!(plan.image_list);
+            assert!(!plan.tiny_tabs);
+            let both = tags && captioner;
+            assert_eq!(plan.tabbed_right, both);
+            assert_eq!(plan.tags_panel, tags && !both);
+            assert_eq!(plan.captioner_panel, captioner && !both);
+            assert_eq!(plan.extras, dataset);
+        }
+    }
+
+    #[test]
+    fn compact_plan_single_right_panel_stays_separate() {
+        let tags_only = plan_panels(Compact, false, true, false, false, 900.0);
+        assert!(tags_only.tags_panel && !tags_only.captioner_panel && !tags_only.tabbed_right);
+        let caption_only = plan_panels(Compact, false, false, true, false, 900.0);
+        assert!(caption_only.captioner_panel && !caption_only.tags_panel);
+        assert!(!caption_only.tabbed_right);
+    }
+
+    #[test]
+    fn compact_extras_need_height() {
+        assert!(!plan_panels(Compact, false, false, false, true, 599.9).extras);
+        assert!(plan_panels(Compact, false, false, false, true, 600.0).extras);
+        assert!(!plan_panels(Compact, false, false, false, false, 1000.0).extras);
+    }
+
+    #[test]
+    fn tiny_plan_shows_no_side_panels() {
+        for flags in all_flags() {
+            let [presets, tags, captioner, dataset] = flags;
+            let plan = plan_panels(Tiny, presets, tags, captioner, dataset, 2000.0);
+            assert_eq!(
+                plan,
+                PanelPlan {
+                    tiny_tabs: true,
+                    ..PanelPlan::default()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn plan_min_total_counts_shown_panels() {
+        let wide = plan_panels(Wide, true, true, true, false, 1000.0);
+        assert_eq!(plan_side_min_total(&wide), 740.0);
+        let compact = plan_panels(Compact, true, true, true, false, 1000.0);
+        assert_eq!(plan_side_min_total(&compact), 150.0 + CAPTIONER_MIN_WIDTH);
+        let tiny = plan_panels(Tiny, true, true, true, false, 1000.0);
+        assert_eq!(plan_side_min_total(&tiny), 0.0);
+    }
+}

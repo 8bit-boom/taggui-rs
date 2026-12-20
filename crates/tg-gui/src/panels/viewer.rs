@@ -2,7 +2,14 @@ use super::*;
 
 /// Center panel: the image viewer with scroll-zoom and drag-pan.
 pub fn viewer(ctx: &egui::Context, app: &mut TagGuiApp) {
-    egui::CentralPanel::default().show(ctx, |ui| {
+    egui::CentralPanel::default().show(ctx, |ui| viewer_body(ui, app));
+}
+
+/// The viewer's contents: the selected image fitted (or zoomed) to the space.
+pub fn viewer_body(ui: &mut egui::Ui, app: &mut TagGuiApp) {
+    let ctx = ui.ctx().clone();
+    let ctx = &ctx;
+    {
         let Some(selected) = app.selected else {
             ui.centered_and_justified(|ui| {
                 ui.label("Open a folder to start");
@@ -75,7 +82,7 @@ pub fn viewer(ctx: &egui::Context, app: &mut TagGuiApp) {
         let center = rect.center() + app.pan;
         let draw_rect = egui::Rect::from_center_size(center, target_size);
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-        ui.painter()
+        ui.painter_at(rect)
             .image(handle.id(), draw_rect, uv, Color32::WHITE);
         // Status overlay: size and zoom, so the view state is never a guess.
         let name = app.images[selected]
@@ -83,20 +90,34 @@ pub fn viewer(ctx: &egui::Context, app: &mut TagGuiApp) {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let hint = if rect.width() >= 520.0 {
+            "   (double-click or F: fit, 1: 100%)"
+        } else {
+            ""
+        };
         let overlay = format!(
-            "{name}  {}x{}  {:.0}%   (double-click or F: fit, 1: 100%)",
+            "{name}  {}x{}  {:.0}%{hint}",
             image_size.x as u32,
             image_size.y as u32,
             scale * 100.0
         );
-        ui.painter().text(
-            rect.left_bottom() + Vec2::new(8.0, -8.0),
-            egui::Align2::LEFT_BOTTOM,
+        // Clipped to the viewer, on a translucent backdrop so it stays
+        // readable over any image.
+        let painter = ui.painter_at(rect);
+        let galley = painter.layout(
             overlay,
             egui::FontId::proportional(12.0),
-            ui.visuals().weak_text_color(),
+            ui.visuals().text_color(),
+            (rect.width() - 16.0).max(40.0),
         );
-    });
+        let pos = rect.left_bottom() + Vec2::new(8.0, -8.0 - galley.size().y);
+        painter.rect_filled(
+            egui::Rect::from_min_size(pos, galley.size()).expand(3.0),
+            3.0,
+            Color32::from_black_alpha(150),
+        );
+        painter.galley(pos, galley, Color32::WHITE);
+    }
 }
 
 /// New pan after zooming by `ratio` about `cursor` (relative to the view
