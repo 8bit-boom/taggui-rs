@@ -4,6 +4,8 @@
 //! name is auto-detected from `/models` when unset.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use base64::Engine;
@@ -23,6 +25,94 @@ pub enum CaptionError {
     Request { url: String, source: reqwest::Error },
     #[error("the server returned an unexpected response: {0}")]
     UnexpectedResponse(String),
+    #[error("the server returned HTTP {status}: {body}")]
+    Http { status: u16, body: String },
+}
+
+/// Shared blocking HTTP client, built once. The per-request timeout is set
+/// on each request; only the connect timeout is set here.
+fn http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::blocking::Client::new())
+    })
+}
+
+/// Trim `text` to at most `max` characters (char-boundary safe), flattening
+/// newlines to spaces. A cut snippet ends with "...".
+fn snippet(text: &str, max: usize) -> String {
+    let flat = text.replace(['\r', '\n'], " ");
+    let flat = flat.trim();
+    if flat.chars().count() <= max {
+        return flat.to_owned();
+    }
+    let cut: String = flat.chars().take(max).collect();
+    format!("{}...", cut.trim_end())
+}
+
+/// Whether a failed request is worth retrying: rate limits, server errors,
+/// timeouts and connection failures.
+pub fn is_retryable(error: &CaptionError) -> bool {
+    match error {
+        CaptionError::Http { status, .. } => *status == 429 || (500..600).contains(status),
+        CaptionError::Request { source, .. } => source.is_timeout() || source.is_connect(),
+        _ => false,
+    }
+}
+
+/// Delay before retry number `attempt` (0-based): 2 s, 4 s, then 8 s.
+pub fn backoff_delay(attempt: u32) -> Duration {
+    match attempt {
+        0 => Duration::from_secs(2),
+        1 => Duration::from_secs(4),
+        _ => Duration::from_secs(8),
+    }
+}
+
+/// Caption one image, retrying retryable failures up to `params.max_retries`
+/// more times with backoff. Returns early with the last error when `cancel`
+/// is set during a wait.
+pub fn caption_image_with_retry(
+    config: &EndpointConfig,
+    image_path: &Path,
+    prompt: &str,
+    params: &GenerationParams,
+    cancel: &AtomicBool,
+) -> Result<String, CaptionError> {
+    let mut attempt = 0;
+    loop {
+        match caption_image(config, image_path, prompt, params) {
+            Ok(caption) => return Ok(caption),
+            Err(error) if attempt < params.max_retries && is_retryable(&error) => {
+                let delay = backoff_delay(attempt);
+                tracing::warn!(
+                    attempt = attempt + 1,
+                    max_retries = params.max_retries,
+                    delay_secs = delay.as_secs(),
+                    %error,
+                    "retrying caption request"
+                );
+                // Sleep in short slices so a cancel takes effect quickly.
+                let slice = Duration::from_millis(100);
+                let mut waited = Duration::ZERO;
+                while waited < delay {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(error);
+                    }
+                    std::thread::sleep(slice);
+                    waited += slice;
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(error);
+                }
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -55,9 +145,7 @@ impl EndpointConfig {
         }
         let base = self.base_url()?;
         let url = format!("{base}/models");
-        let mut request = reqwest::blocking::Client::new()
-            .get(&url)
-            .timeout(REQUEST_TIMEOUT);
+        let mut request = http_client().get(&url).timeout(REQUEST_TIMEOUT);
         if let Some(key) = &self.api_key {
             if !key.trim().is_empty() {
                 request = request.bearer_auth(key.trim());
@@ -116,6 +204,10 @@ pub struct GenerationParams {
     /// before encoding (0 = original size).
     #[serde(default)]
     pub image_max_side: u32,
+    /// Remote API only: how many times a failed request (timeout, 429, 5xx)
+    /// is retried with backoff before the error is reported.
+    #[serde(default = "default_max_retries")]
+    pub max_retries: u32,
 }
 
 fn default_true() -> bool {
@@ -124,6 +216,10 @@ fn default_true() -> bool {
 
 fn default_min_new_tokens() -> u32 {
     1
+}
+
+fn default_max_retries() -> u32 {
+    2
 }
 
 impl Default for GenerationParams {
@@ -139,6 +235,7 @@ impl Default for GenerationParams {
             disable_thinking: false,
             keep_thinking: false,
             image_max_side: 0,
+            max_retries: 2,
         }
     }
 }
@@ -304,7 +401,7 @@ pub fn caption_image(
             .then(|| serde_json::json!({ "enable_thinking": false })),
     };
     let url = format!("{base}/chat/completions");
-    let mut request = reqwest::blocking::Client::new()
+    let mut request = http_client()
         .post(&url)
         .timeout(REQUEST_TIMEOUT)
         .json(&payload);
@@ -318,6 +415,14 @@ pub fn caption_image(
         tracing::warn!(%url, error = %source, "caption request failed");
         CaptionError::Request { url, source }
     })?;
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().unwrap_or_default();
+        return Err(CaptionError::Http {
+            status: status.as_u16(),
+            body: snippet(&text, 300),
+        });
+    }
     let body: ChatResponse = response
         .json()
         .map_err(|source| CaptionError::UnexpectedResponse(source.to_string()))?;
@@ -545,6 +650,92 @@ mod tests {
         .unwrap();
         let data_uri = image_to_data_uri(&path, 0).unwrap();
         assert!(data_uri.starts_with("data:image/jpeg;base64,"));
+    }
+
+    #[test]
+    fn retryable_errors_are_classified() {
+        let http = |status| CaptionError::Http {
+            status,
+            body: String::new(),
+        };
+        let cases = [
+            (http(404), false),
+            (http(429), true),
+            (http(500), true),
+            (http(503), true),
+            (http(400), false),
+            (CaptionError::UnexpectedResponse("x".into()), false),
+            (CaptionError::NoBaseUrl, false),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(is_retryable(&error), expected, "{error}");
+        }
+    }
+
+    #[test]
+    fn backoff_grows_then_caps() {
+        assert_eq!(backoff_delay(0), Duration::from_secs(2));
+        assert_eq!(backoff_delay(1), Duration::from_secs(4));
+        assert_eq!(backoff_delay(2), Duration::from_secs(8));
+        assert_eq!(backoff_delay(7), Duration::from_secs(8));
+    }
+
+    #[test]
+    fn snippets_are_short_flat_and_char_safe() {
+        assert_eq!(snippet("short text", 300), "short text");
+        assert_eq!(snippet("line one\nline two\r\n", 300), "line one line two");
+        let long = "a".repeat(10);
+        assert_eq!(snippet(&long, 4), "aaaa...");
+        // Multibyte characters must not be split mid-character.
+        let multibyte = "ééééééé";
+        assert_eq!(snippet(multibyte, 3), "ééé...");
+        assert_eq!(snippet(multibyte, 7), multibyte);
+    }
+
+    #[test]
+    fn http_error_message_is_readable() {
+        let error = CaptionError::Http {
+            status: 404,
+            body: "model not found".into(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "the server returned HTTP 404: model not found"
+        );
+    }
+
+    #[test]
+    fn caption_image_reports_http_status_from_mock_server() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(1) {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf);
+                let body = "boom";
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("img.png");
+        image::RgbImage::new(2, 2).save(&path).unwrap();
+        let config = EndpointConfig {
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            api_key: None,
+            model_name: Some("test-model".into()),
+        };
+        let params = GenerationParams::default();
+        let error = caption_image(&config, &path, "prompt", &params).unwrap_err();
+        assert!(
+            matches!(error, CaptionError::Http { status: 500, ref body } if body == "boom"),
+            "{error}"
+        );
     }
 
     #[test]

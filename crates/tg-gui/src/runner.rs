@@ -11,7 +11,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use tg_caption::client::{caption_image, EndpointConfig, GenerationParams};
+use tg_caption::client::{caption_image_with_retry, EndpointConfig, GenerationParams};
 use tg_caption::local::{self, LocalModelConfig};
 use tg_caption::wd_tagger::WdTaggerSettings;
 use tg_core::settings::CaptionSettings;
@@ -91,6 +91,7 @@ pub fn spawn_caption_run(
         disable_thinking: settings.disable_thinking,
         keep_thinking: settings.keep_thinking,
         image_max_side: settings.remote_max_side,
+        max_retries: 2,
     };
     let targets = options.targets;
     let mut log_lines = Vec::new();
@@ -311,8 +312,9 @@ pub fn spawn_caption_run(
                         };
                         let started = std::time::Instant::now();
                         let prompt = image_prompt(&prompt, &path, &separator);
-                        let (caption, error) = match caption_image(&config, &path, &prompt, &params)
-                        {
+                        let (caption, error) = match caption_image_with_retry(
+                            &config, &path, &prompt, &params, &cancel,
+                        ) {
                             Ok(caption) => (
                                 Some(finish_caption(
                                     &path,
