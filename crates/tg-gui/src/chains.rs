@@ -440,20 +440,40 @@ fn poll(app: &mut TagGuiApp) {
 }
 
 /// Prompt recipes offered by the Selected step editor: name and prompt text.
-const RECIPES: [(&str, &str); 3] = [
+/// Each is `(name, full prompt, add-on block for appending)`.
+const RECIPES: [(&str, &str, &str); 3] = [
     (
         "Merge selected captions",
         tg_caption::prompt_templates::MERGE_PROMPT,
+        tg_caption::prompt_templates::MERGE_ADDON,
     ),
     (
         "Tags to natural language",
         tg_caption::prompt_templates::TAGS_TO_PROSE_PROMPT,
+        tg_caption::prompt_templates::TAGS_ADDON,
     ),
     (
         "Describe with tags as hints",
         tg_caption::prompt_templates::HINTS_PROMPT,
+        tg_caption::prompt_templates::TAGS_ADDON,
     ),
 ];
+
+/// Apply recipe `recipe` (0-based) to a step's prompt. Replacing sets the
+/// recipe's full prompt. Appending keeps the current prompt (for example one
+/// made from a prompt template) and adds the recipe's add-on block after it;
+/// an empty prompt, or one that already holds the add-on, is handled
+/// sensibly (full prompt, or left unchanged).
+pub fn apply_recipe(current: &str, recipe: usize, append: bool) -> String {
+    let (_, full, addon) = RECIPES[recipe];
+    if !append || current.trim().is_empty() {
+        return full.to_string();
+    }
+    if current.contains(addon) {
+        return current.to_string();
+    }
+    format!("{}\n\n{addon}", current.trim_end())
+}
 
 /// Tick or untick one earlier step as an input. The list stays sorted and
 /// without repeats.
@@ -607,6 +627,18 @@ fn step_editor(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize, running: bo
             };
             app.chain.steps[index].caption_position = position.as_str().to_string();
         }
+        let append_id = ui.id().with("recipe_append");
+        let mut append: bool = ui.data(|data| data.get_temp(append_id)).unwrap_or(false);
+        if ui
+            .checkbox(&mut append, "Add to the current prompt instead of replacing it")
+            .on_hover_text(
+                "Keeps the prompt as it is (for example one made from a prompt template) and adds the recipe's captions/tags block after it.",
+            )
+            .changed()
+        {
+            ui.data_mut(|data| data.insert_temp(append_id, append));
+        }
+
         ui.horizontal(|ui| {
             ui.label("Prompt recipe:");
             // 0 = nothing picked; a pick applies once and then resets.
@@ -616,15 +648,17 @@ fn step_editor(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize, running: bo
                 .selected_text("Choose...")
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut pick, 0, "Choose...");
-                    for (recipe_index, (name, _)) in RECIPES.iter().enumerate() {
+                    for (recipe_index, (name, _, _)) in RECIPES.iter().enumerate() {
                         ui.selectable_value(&mut pick, recipe_index + 1, *name);
                     }
                 });
             if pick > 0 {
-                let (name, text) = RECIPES[pick - 1];
-                app.chain.steps[index].prompt = text.to_string();
+                let name = RECIPES[pick - 1].0;
+                let step = &mut app.chain.steps[index];
+                step.prompt = apply_recipe(&step.prompt, pick - 1, append);
+                let how = if append { "added to" } else { "set to" };
                 app.chain.console.push(format!(
-                    "Step {number}: prompt set to the \"{name}\" recipe."
+                    "Step {number}: the \"{name}\" recipe was {how} the prompt."
                 ));
                 pick = 0;
             }
@@ -1140,6 +1174,21 @@ mod tests {
         remap_inputs(&mut steps, |n| if n == 1 { Some(3) } else { None });
         assert_eq!(trust_level(&steps[0], 3), 0);
         assert_eq!(steps[0].input_trust.len(), 1);
+    }
+
+    #[test]
+    fn recipes_replace_or_append_to_a_template_prompt() {
+        let template = "Describe the character in detail.";
+        assert_eq!(apply_recipe(template, 0, false), RECIPES[0].1);
+        let merged = apply_recipe(template, 0, true);
+        assert!(merged.starts_with(template));
+        assert!(merged.ends_with(RECIPES[0].2));
+        // Appending twice does not duplicate the block.
+        assert_eq!(apply_recipe(&merged, 0, true), merged);
+        // An empty prompt gets the full recipe.
+        assert_eq!(apply_recipe("  ", 1, true), RECIPES[1].1);
+        let tags = apply_recipe(template, 1, true);
+        assert!(tags.contains("{tags}"));
     }
 
     #[test]

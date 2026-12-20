@@ -539,6 +539,15 @@ one from the drop-down:
 * **Describe with tags as hints** - uses `{tags}` as hints the model may
   ignore when they do not match the image.
 
+**Combining a recipe with a prompt template.** A recipe normally replaces the
+step's prompt. Tick **Add to the current prompt instead of replacing it**
+before choosing the recipe and the prompt is kept (for example one made with
+the Auto-Captioner's prompt templates for a model and purpose, then captured
+with *Add Current Settings as Step*), and a short block with the picked
+captions (`{captions}`) or tags (`{tags}`) is added after it. Choosing the
+same recipe twice does not add the block twice; with an empty prompt the full
+recipe is used.
+
 A recipe replaces the prompt text, and you can edit it afterwards. Picking a
 recipe adds a line to the console.
 

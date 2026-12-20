@@ -22,6 +22,11 @@ pub const TAGS_TO_PROSE_PROMPT: &str = "These tags were produced by an image tag
 /// (`{tags}`) as hints only, for a step that does not depend on them.
 pub const HINTS_PROMPT: &str = "Describe this image in detail. These tags from an image tagger may help, but only use them if they match what you see: {tags}. Respond with only the description.";
 
+/// Add-on blocks for appending to a prompt that already exists (for example
+/// one made from a prompt template), instead of replacing it.
+pub const MERGE_ADDON: &str = "Captions of this image written by other models:\n\n{captions}\n\nCombine every detail from them that is actually visible in the image into your caption. Trust the image over these captions when they disagree, and drop anything the image does not show.";
+pub const TAGS_ADDON: &str = "Tags from an image tagger: {tags}\n\nUse the tags that match what you see in the image, and ignore any that do not.";
+
 /// `PROMPT_TEMPLATE_PURPOSES`
 pub const PURPOSES: [&str; 17] = [
     "General",
