@@ -45,24 +45,29 @@ pub fn presets_panel(ctx: &egui::Context, app: &mut crate::app::TagGuiApp) {
 
             // Alt+1..Alt+9: toggle the corresponding preset
             // (main_window.py wires these to `toggle_preset`).
-            let alt_digit: Option<usize> = ctx.input(|input| {
-                for (digit, key) in [
-                    (0usize, Key::Num1),
-                    (1, Key::Num2),
-                    (2, Key::Num3),
-                    (3, Key::Num4),
-                    (4, Key::Num5),
-                    (5, Key::Num6),
-                    (6, Key::Num7),
-                    (7, Key::Num8),
-                    (8, Key::Num9),
-                ] {
-                    if input.modifiers.alt && input.key_pressed(key) {
-                        return Some(digit);
-                    }
-                }
+            let typing = ctx.wants_keyboard_input();
+            let alt_digit: Option<usize> = if !crate::app::shortcut_actions_allowed(typing) {
                 None
-            });
+            } else {
+                ctx.input(|input| {
+                    for (digit, key) in [
+                        (0usize, Key::Num1),
+                        (1, Key::Num2),
+                        (2, Key::Num3),
+                        (3, Key::Num4),
+                        (4, Key::Num5),
+                        (5, Key::Num6),
+                        (6, Key::Num7),
+                        (7, Key::Num8),
+                        (8, Key::Num9),
+                    ] {
+                        if input.modifiers.alt && input.key_pressed(key) {
+                            return Some(digit);
+                        }
+                    }
+                    None
+                })
+            };
             if let Some(digit) = alt_digit {
                 if digit < app.settings.tag_presets.len() {
                     queue_toggle(app, digit);

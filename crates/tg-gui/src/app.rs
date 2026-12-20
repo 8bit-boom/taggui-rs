@@ -1306,7 +1306,16 @@ impl TagGuiApp {
     }
 
     /// Global keyboard shortcuts, mirroring the Python app's core flow.
+    /// While a text widget has focus, arrows and undo/redo belong to the
+    /// text field, so they are skipped; Esc releases the focus instead.
     pub fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let typing = ctx.wants_keyboard_input();
+        if typing && ctx.input(|input| input.key_pressed(Key::Escape)) {
+            ctx.memory_mut(|memory| memory.stop_text_input());
+        }
+        if !shortcut_actions_allowed(typing) {
+            return;
+        }
         ctx.input(|input| {
             if input.key_pressed(Key::ArrowDown) && !input.modifiers.ctrl {
                 self.move_selection(1);
@@ -1326,6 +1335,12 @@ impl TagGuiApp {
             }
         });
     }
+}
+
+/// Whether global single-key shortcuts (arrows, Ctrl+Z/Y, Alt+digit) may
+/// fire. They must not fire while a text field is taking keyboard input.
+pub fn shortcut_actions_allowed(wants_keyboard_input: bool) -> bool {
+    !wants_keyboard_input
 }
 
 /// Shared slot the download worker writes progress lines into; the UI
@@ -1507,5 +1522,11 @@ mod selection_tests {
         assert_eq!(app.selection_targets(), vec![2, 3, 4, 5]);
         app.click_image(0, false, false);
         assert_eq!(app.selection_targets(), vec![0]);
+    }
+
+    #[test]
+    fn shortcuts_are_suppressed_while_typing() {
+        assert!(shortcut_actions_allowed(false));
+        assert!(!shortcut_actions_allowed(true));
     }
 }
