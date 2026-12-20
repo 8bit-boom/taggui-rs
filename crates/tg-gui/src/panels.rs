@@ -318,6 +318,55 @@ pub fn tag_editor(ctx: &egui::Context, app: &mut TagGuiApp) {
         });
 }
 
+/// The failed captions of the last run: retry, copy, and a scrollable list
+/// where clicking a row selects its image.
+fn failures_list(ui: &mut egui::Ui, app: &mut TagGuiApp) {
+    let mut retry = false;
+    let mut select: Option<usize> = None;
+    egui::CollapsingHeader::new(format!("{} failed", app.caption_failures.len()))
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let retry_button =
+                    ui.add_enabled(!app.caption_running, egui::Button::new("Retry failed"));
+                retry = retry_button.clicked();
+                if ui.button("Copy errors").clicked() {
+                    let text = app
+                        .caption_failures
+                        .iter()
+                        .map(|failure| format!("{}: {}", failure.name, failure.error))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ui.ctx().copy_text(text);
+                }
+            });
+            egui::ScrollArea::vertical()
+                .max_height(160.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for failure in &app.caption_failures {
+                        let text = egui::RichText::new(format!(
+                            "Error: {}: {}",
+                            failure.name, failure.error
+                        ))
+                        .color(ui.visuals().error_fg_color);
+                        let response = ui
+                            .add(egui::Button::selectable(false, text))
+                            .on_hover_text(failure.error.as_str());
+                        if let (true, Some(index)) = (response.clicked(), failure.index) {
+                            select = Some(index);
+                        }
+                    }
+                });
+        });
+    if retry {
+        app.retry_failed_captions();
+    }
+    if let Some(index) = select {
+        app.select(index);
+    }
+}
+
 /// Right panel (below tags): the Auto-Captioner with backend selection,
 /// per-backend settings, and a model downloader.
 pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
@@ -333,10 +382,7 @@ pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
                 run_controls(ui, app);
                 if !app.caption_failures.is_empty() {
                     ui.separator();
-                    ui.label(format!("{} failed:", app.caption_failures.len()));
-                    for (name, error) in app.caption_failures.iter().take(10) {
-                        ui.colored_label(ui.visuals().error_fg_color, format!("{name}: {error}"));
-                    }
+                    failures_list(ui, app);
                 }
                 ui.add_space(4.0);
             });

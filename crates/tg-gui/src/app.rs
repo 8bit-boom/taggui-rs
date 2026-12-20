@@ -24,6 +24,17 @@ pub struct CaptionResult {
     pub elapsed_seconds: f64,
 }
 
+/// One failed caption in the Auto-Captioner's failures list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptionFailure {
+    /// Index of the image that failed, or `None` for a run-level failure
+    /// such as a model that could not be loaded.
+    pub index: Option<usize>,
+    /// File name of the image, or "(model load)" for run-level failures.
+    pub name: String,
+    pub error: String,
+}
+
 /// A thumbnail decoded on a worker thread.
 struct LoadedThumbnail {
     index: usize,
@@ -139,7 +150,12 @@ pub struct TagGuiApp {
     /// run costs one snapshot and one Ctrl+Z reverts all of it.
     pub undo_grouped: bool,
     pub caption_started_at: Option<std::time::Instant>,
-    pub caption_failures: Vec<(String, String)>,
+    pub caption_failures: Vec<CaptionFailure>,
+    /// Images for the next run only, set by "Retry failed". When `Some`,
+    /// `caption_targets` returns exactly these indices (still bounded by
+    /// the image count) and `start_captioning` clears the field once the
+    /// run's targets are built, so it never affects a later run.
+    pub retry_targets: Option<Vec<usize>>,
     pub caption_done_count: usize,
     pub caption_target_count: usize,
     /// Multi-image caption confirmation modal (Python
@@ -281,6 +297,7 @@ impl TagGuiApp {
             undo_grouped: false,
             caption_started_at: None,
             caption_failures: Vec::new(),
+            retry_targets: None,
             caption_done_count: 0,
             caption_target_count: 0,
             caption_confirm_open: false,
@@ -1008,7 +1025,11 @@ impl TagGuiApp {
         }
         let settings = crate::presets::capture_caption_settings(self);
         let target_count = self.caption_run_target_count();
+        let retrying = self.retry_targets.is_some();
         if target_count == 0 {
+            // Clear the one-run override so a retry that found nothing
+            // cannot leak into the next run.
+            self.retry_targets = None;
             self.log("Select at least one image first.");
             return;
         }
@@ -1018,6 +1039,8 @@ impl TagGuiApp {
             .take(target_count)
             .map(|index| (index, self.images[index].path.clone()))
             .collect();
+        // The override applies to this run only.
+        self.retry_targets = None;
         let target_indices: Vec<usize> = targets.iter().map(|(index, _)| *index).collect();
         let (sender, receiver) = mpsc::channel();
         self.caption_results = receiver;
@@ -1043,7 +1066,7 @@ impl TagGuiApp {
         for line in started.log_lines {
             self.log(line);
         }
-        if self.test_run_count > 0 {
+        if self.test_run_count > 0 && !retrying {
             self.log(format!(
                 "Test run: captioning the first {target_count} images"
             ));
@@ -1096,6 +1119,13 @@ impl TagGuiApp {
     /// one, otherwise the visible (filtered) images; optionally without
     /// those that already have tags.
     pub fn caption_targets(&self) -> Vec<usize> {
+        if let Some(retry) = &self.retry_targets {
+            return retry
+                .iter()
+                .copied()
+                .filter(|&index| index < self.images.len())
+                .collect();
+        }
         let base: Vec<usize> = if self.multi_selected.len() > 1 {
             self.visible_indices
                 .iter()
@@ -1119,7 +1149,7 @@ impl TagGuiApp {
     /// caption confirmation dialog.
     pub fn caption_run_target_count(&self) -> usize {
         let base = self.caption_targets().len();
-        if self.test_run_count > 0 {
+        if self.retry_targets.is_none() && self.test_run_count > 0 {
             base.min(self.test_run_count)
         } else {
             base
@@ -1130,8 +1160,11 @@ impl TagGuiApp {
         if result.index >= self.images.len() {
             // Run-level failure (e.g. the model could not be loaded).
             if let Some(error) = result.error {
-                self.caption_failures
-                    .push((String::from("(model load)"), error));
+                self.caption_failures.push(CaptionFailure {
+                    index: None,
+                    name: String::from("(model load)"),
+                    error,
+                });
             }
             return;
         }
@@ -1149,18 +1182,43 @@ impl TagGuiApp {
                 self.apply_caption(result.index, &caption);
             }
             (None, Some(error)) => {
-                self.caption_failures.push((
-                    self.images[result.index]
-                        .path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
+                let path = &self.images[result.index].path;
+                tracing::warn!(image = %path.display(), error = %error, "caption failed");
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                self.caption_failures.push(CaptionFailure {
+                    index: Some(result.index),
+                    name,
                     error,
-                ));
+                });
             }
             (None, None) => {}
         }
+    }
+
+    /// Re-runs captioning for the images whose captions failed in the last
+    /// run. Skips the "are you sure" confirmation on purpose.
+    pub fn retry_failed_captions(&mut self) {
+        if self.caption_running {
+            return;
+        }
+        let mut indices: Vec<usize> = Vec::new();
+        for failure in &self.caption_failures {
+            if let Some(index) = failure.index {
+                if !indices.contains(&index) {
+                    indices.push(index);
+                }
+            }
+        }
+        if indices.is_empty() {
+            self.log("No failed images to retry.");
+            return;
+        }
+        self.retry_targets = Some(indices);
+        self.start_captioning();
     }
 
     /// Ends the current run: joins workers, logs the summary, and emits
@@ -1621,5 +1679,55 @@ mod selection_tests {
     fn shortcuts_are_suppressed_while_typing() {
         assert!(shortcut_actions_allowed(false));
         assert!(!shortcut_actions_allowed(true));
+    }
+
+    #[test]
+    fn caption_failures_record_image_and_run_level_errors() {
+        let mut app = app_with(3);
+        app.ingest_caption_result(CaptionResult {
+            index: 1,
+            caption: None,
+            error: Some(String::from("bad image")),
+            elapsed_seconds: 0.0,
+        });
+        app.ingest_caption_result(CaptionResult {
+            index: 99,
+            caption: None,
+            error: Some(String::from("no model")),
+            elapsed_seconds: 0.0,
+        });
+        assert_eq!(
+            app.caption_failures,
+            vec![
+                CaptionFailure {
+                    index: Some(1),
+                    name: String::from("1.png"),
+                    error: String::from("bad image"),
+                },
+                CaptionFailure {
+                    index: None,
+                    name: String::from("(model load)"),
+                    error: String::from("no model"),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn retry_targets_override_targets_and_count() {
+        let mut app = app_with(3);
+        app.visible_indices = vec![1];
+        app.test_run_count = 1;
+        app.retry_targets = Some(vec![2, 0]);
+        assert_eq!(app.caption_targets(), vec![2, 0]);
+        assert_eq!(app.caption_run_target_count(), 2);
+    }
+
+    #[test]
+    fn retry_failed_captions_without_failures_does_nothing() {
+        let mut app = app_with(2);
+        app.retry_failed_captions();
+        assert_eq!(app.retry_targets, None);
+        assert!(!app.caption_running);
     }
 }
