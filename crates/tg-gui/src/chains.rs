@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use tg_core::prompt_vars::StepOutput;
-use tg_core::settings::CaptionSettings;
+use tg_core::settings::{CaptionSettings, InputTrust};
 use tg_core::tags::CaptionPosition;
 
 use crate::app::{CaptionResult, TagGuiApp};
@@ -450,6 +450,38 @@ fn remap_inputs(steps: &mut [CaptionSettings], map: impl Fn(u32) -> Option<u32>)
         mapped.sort_unstable();
         mapped.dedup();
         step.input_steps = mapped;
+        let trust: Vec<InputTrust> = step
+            .input_trust
+            .iter()
+            .filter_map(|t| {
+                map(t.step).map(|step| InputTrust {
+                    step,
+                    level: t.level,
+                })
+            })
+            .collect();
+        step.input_trust = trust;
+    }
+}
+
+/// Trust level (0 low, 1 medium, 2 high) this step gives earlier step `number`.
+pub fn trust_level(step: &CaptionSettings, number: u32) -> u8 {
+    step.input_trust
+        .iter()
+        .find(|t| t.step == number)
+        .map(|t| t.level.min(2))
+        .unwrap_or(1)
+}
+
+/// Set the trust level; medium is the default and is not stored.
+pub fn set_trust_level(step: &mut CaptionSettings, number: u32, level: u8) {
+    step.input_trust.retain(|t| t.step != number);
+    if level != 1 {
+        step.input_trust.push(InputTrust {
+            step: number,
+            level: level.min(2),
+        });
+        step.input_trust.sort_by_key(|t| t.step);
     }
 }
 
@@ -491,9 +523,27 @@ fn step_editor(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize, running: bo
         for (earlier_index, label) in earlier.iter().enumerate() {
             let input = earlier_index as u32 + 1;
             let mut ticked = app.chain.steps[index].input_steps.contains(&input);
-            if ui.checkbox(&mut ticked, label.as_str()).changed() {
-                toggle_input(&mut app.chain.steps[index].input_steps, input, ticked);
-            }
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut ticked, label.as_str()).changed() {
+                    toggle_input(&mut app.chain.steps[index].input_steps, input, ticked);
+                }
+                let mut level = trust_level(&app.chain.steps[index], input);
+                let names = ["Low trust", "Medium trust", "High trust"];
+                egui::ComboBox::from_id_salt(("trust", index, earlier_index))
+                    .selected_text(names[level as usize])
+                    .show_ui(ui, |ui| {
+                        for (value, name) in names.iter().enumerate() {
+                            ui.selectable_value(&mut level, value as u8, *name);
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "How far this step should trust that output. Low: only a hint, ignored when it disagrees with the image. High: reliable, kept unless the image clearly contradicts it.",
+                    );
+                if level != trust_level(&app.chain.steps[index], input) {
+                    set_trust_level(&mut app.chain.steps[index], input, level);
+                }
+            });
         }
         if !earlier.is_empty() {
             ui.weak("None ticked = all earlier steps");
@@ -673,6 +723,8 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                                 let picks = app.chain.steps[index].input_steps.clone();
                                 let mut snapshot = crate::presets::capture_caption_settings(app);
                                 snapshot.input_steps = picks;
+                                snapshot.input_trust =
+                                    app.chain.steps[index].input_trust.clone();
                                 app.chain.steps[index] = snapshot;
                             }
                         }
@@ -1031,6 +1083,21 @@ mod tests {
         // Step 2 picks no tagger output: the sidecar tags (none) are used.
         let unpicked = replace_template_variables_with_steps("[{tags}]", &[], &image, outputs, &[]);
         assert_eq!(unpicked, "[]");
+    }
+
+    #[test]
+    fn trust_levels_default_to_medium_and_follow_renumbering() {
+        let mut s = step("remote", "x", "Insert after last tag");
+        assert_eq!(trust_level(&s, 1), 1);
+        set_trust_level(&mut s, 2, 2);
+        set_trust_level(&mut s, 1, 0);
+        assert_eq!(trust_level(&s, 2), 2);
+        set_trust_level(&mut s, 2, 1); // medium is not stored
+        assert_eq!(s.input_trust.len(), 1);
+        let mut steps = vec![s];
+        remap_inputs(&mut steps, |n| if n == 1 { Some(3) } else { None });
+        assert_eq!(trust_level(&steps[0], 3), 0);
+        assert_eq!(steps[0].input_trust.len(), 1);
     }
 
     #[test]

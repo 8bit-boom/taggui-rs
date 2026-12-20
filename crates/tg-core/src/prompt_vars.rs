@@ -38,6 +38,28 @@ pub fn replace_template_variables_with_steps(
     steps: &[StepOutput],
     selected: &[u32],
 ) -> String {
+    replace_template_variables_with_trust(text, tags, image_path, steps, selected, &[])
+}
+
+/// Trust level of 1-based step `number`: 0 low, 1 medium (default), 2 high.
+fn trust_of(trust: &[(u32, u8)], number: usize) -> u8 {
+    trust
+        .iter()
+        .find(|(step, _)| *step as usize == number)
+        .map(|(_, level)| (*level).min(2))
+        .unwrap_or(1)
+}
+
+/// Like [`replace_template_variables_with_steps`], also telling the model how
+/// far to trust each chosen output. `trust` is `(step number, level)`.
+pub fn replace_template_variables_with_trust(
+    text: &str,
+    tags: &[String],
+    image_path: &Path,
+    steps: &[StepOutput],
+    selected: &[u32],
+    trust: &[(u32, u8)],
+) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -61,6 +83,7 @@ pub fn replace_template_variables_with_steps(
                     path: image_path,
                     steps,
                     selected,
+                    trust,
                 };
                 if let Some(value) = variable(&name.to_lowercase(), &context) {
                     out.push_str(&value);
@@ -81,6 +104,7 @@ struct Context<'a> {
     path: &'a Path,
     steps: &'a [StepOutput],
     selected: &'a [u32],
+    trust: &'a [(u32, u8)],
 }
 
 /// The earlier steps this step reads, as `(1-based step number, output)`,
@@ -95,10 +119,18 @@ fn chosen_steps<'a>(steps: &'a [StepOutput], selected: &[u32]) -> Vec<(usize, &'
 }
 
 /// One chosen output as `Caption 2 (Qwen): text` or `Tags 1 (WD tagger): ...`.
-fn labelled(number: usize, step: &StepOutput) -> String {
+fn labelled(number: usize, step: &StepOutput, level: u8) -> String {
     let kind = if step.is_tags { "Tags" } else { "Caption" };
-    format!("{kind} {number} ({}): {}", step.label, step.text)
+    let note = match level {
+        0 => " [trust: low]",
+        2 => " [trust: high]",
+        _ => "",
+    };
+    format!("{kind} {number} ({}){note}: {}", step.label, step.text)
 }
+
+/// One line explaining the trust marks, only when some chosen output has one.
+const TRUST_LEGEND: &str = "Trust marks: \"low\" outputs are only hints, so ignore them wherever they disagree with the image; \"high\" outputs are reliable, so keep them unless the image clearly contradicts them; unmarked outputs are normally reliable.";
 
 fn variable(name: &str, context: &Context<'_>) -> Option<String> {
     let Context {
@@ -106,25 +138,44 @@ fn variable(name: &str, context: &Context<'_>) -> Option<String> {
         path,
         steps,
         selected,
+        trust,
     } = *context;
     match name {
         "tags" => {
             // WD tagger outputs the step EXPLICITLY picked replace the sidecar
             // tags; with no picks `{tags}` keeps reading the sidecar, as it
             // always has.
-            let tag_outputs: Vec<&str> = if selected.is_empty() {
+            let tag_outputs: Vec<(usize, &str)> = if selected.is_empty() {
                 Vec::new()
             } else {
                 chosen_steps(steps, selected)
                     .into_iter()
                     .filter(|(_, step)| step.is_tags && !step.text.is_empty())
-                    .map(|(_, step)| step.text.as_str())
+                    .map(|(number, step)| (number, step.text.as_str()))
                     .collect()
             };
             if tag_outputs.is_empty() {
                 Some(tags.join(", "))
             } else {
-                Some(tag_outputs.join(", "))
+                let joined = tag_outputs
+                    .iter()
+                    .map(|(_, text)| *text)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                // The strongest level among the chosen taggers sets the note
+                // only when every one of them agrees; mixed levels stay plain.
+                let levels: Vec<u8> = tag_outputs
+                    .iter()
+                    .map(|(number, _)| trust_of(trust, *number))
+                    .collect();
+                let note = if levels.iter().all(|level| *level == 0) {
+                    " (low trust: these tags are only hints, ignore any the image contradicts)"
+                } else if levels.iter().all(|level| *level == 2) {
+                    " (high trust: these tags are reliable, keep them unless the image clearly contradicts them)"
+                } else {
+                    ""
+                };
+                Some(format!("{joined}{note}"))
             }
         }
         "name" => Some(
@@ -146,14 +197,24 @@ fn variable(name: &str, context: &Context<'_>) -> Option<String> {
                 .map(|step| step.text.clone())
                 .unwrap_or_default(),
         ),
-        "captions" | "inputs" => Some(
-            chosen_steps(steps, selected)
+        "captions" | "inputs" => {
+            let chosen: Vec<(usize, &StepOutput)> = chosen_steps(steps, selected)
                 .into_iter()
                 .filter(|(_, step)| !step.text.is_empty())
-                .map(|(number, step)| labelled(number, step))
+                .collect();
+            let marked = chosen
+                .iter()
+                .any(|(number, _)| trust_of(trust, *number) != 1);
+            let mut body = chosen
+                .into_iter()
+                .map(|(number, step)| labelled(number, step, trust_of(trust, number)))
                 .collect::<Vec<String>>()
-                .join("\n\n"),
-        ),
+                .join("\n\n");
+            if marked {
+                body = format!("{TRUST_LEGEND}\n\n{body}");
+            }
+            Some(body)
+        }
         _ => step_variable(name, steps),
     }
 }
@@ -185,6 +246,46 @@ mod tests {
             text: text.to_string(),
             is_tags: false,
         }
+    }
+
+    #[test]
+    fn trust_levels_mark_captions_and_add_a_legend() {
+        let steps = vec![step("A", "one"), step("B", "two")];
+        let path = Path::new("/d/x.png");
+        let plain =
+            replace_template_variables_with_trust("{captions}", &[], path, &steps, &[], &[]);
+        assert_eq!(plain, "Caption 1 (A): one\n\nCaption 2 (B): two");
+        let marked = replace_template_variables_with_trust(
+            "{captions}",
+            &[],
+            path,
+            &steps,
+            &[],
+            &[(1, 0), (2, 2)],
+        );
+        assert!(marked.starts_with("Trust marks:"));
+        assert!(marked.contains("Caption 1 (A) [trust: low]: one"));
+        assert!(marked.contains("Caption 2 (B) [trust: high]: two"));
+        // Medium everywhere: no marks, no legend.
+        let medium =
+            replace_template_variables_with_trust("{captions}", &[], path, &steps, &[], &[(1, 1)]);
+        assert_eq!(medium, plain);
+    }
+
+    #[test]
+    fn trust_notes_follow_picked_tag_outputs() {
+        let tagger = StepOutput {
+            label: "WD".into(),
+            text: "1girl".into(),
+            is_tags: true,
+        };
+        let path = Path::new("/d/x.png");
+        let steps = [tagger];
+        let low =
+            replace_template_variables_with_trust("{tags}", &[], path, &steps, &[1], &[(1, 0)]);
+        assert!(low.starts_with("1girl (low trust"));
+        let normal = replace_template_variables_with_trust("{tags}", &[], path, &steps, &[1], &[]);
+        assert_eq!(normal, "1girl");
     }
 
     #[test]

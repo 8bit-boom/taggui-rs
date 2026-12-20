@@ -514,6 +514,14 @@ both set per step in the **Selected step** editor (click a step in the list):
   list shows the picks, for example `3. JoyCaption (Do not add) [uses 1,3]`.
   Moving or removing steps renumbers the picks, so each one keeps pointing at
   the same step.
+* **Trust** - the drop-down beside each input: **Low**, **Medium** (default)
+  or **High**. It is written into the prompt so the model knows how much to
+  rely on that output. In `{captions}` / `{inputs}` a low or high output is
+  labelled `[trust: low]` / `[trust: high]` and a one-line legend is added
+  (low = only a hint, ignored where it disagrees with the image; high =
+  reliable, kept unless the image clearly contradicts it). For a picked tagger
+  in `{tags}`, a note is added after the tags when every picked tagger has the
+  same low or high level. Medium adds nothing.
 * **Keep this step's output out of the caption file (Do not add)** - the step
   still runs and its output is still available to the steps that read it, but
   the image's caption file is not changed. Untick it to write the output to the

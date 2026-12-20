@@ -165,6 +165,18 @@ pub struct CaptionSettings {
     /// means every earlier step. Ignored outside a chain.
     #[serde(default)]
     pub input_steps: Vec<u32>,
+    /// Model chains only: how far this step trusts each earlier step's
+    /// output. Steps not listed use the medium level.
+    #[serde(default)]
+    pub input_trust: Vec<InputTrust>,
+}
+
+/// Trust in one earlier chain step's output. `level`: 0 low, 1 medium
+/// (default), 2 high.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputTrust {
+    pub step: u32,
+    pub level: u8,
 }
 
 impl Settings {
@@ -221,6 +233,7 @@ impl Default for CaptionSettings {
             trigger_prepend: true,
             validate_captions: true,
             input_steps: Vec::new(),
+            input_trust: Vec::new(),
         }
     }
 }
@@ -418,6 +431,19 @@ mod tests {
         let text = toml::to_string(&on).unwrap();
         let back: CaptionSettings = toml::from_str(&text).unwrap();
         assert_eq!(back, on);
+    }
+
+    #[test]
+    fn input_trust_round_trips_and_defaults_empty() {
+        let loaded: CaptionSettings = toml::from_str("").unwrap();
+        assert!(loaded.input_trust.is_empty());
+        let s = CaptionSettings {
+            input_trust: vec![InputTrust { step: 2, level: 2 }],
+            ..CaptionSettings::default()
+        };
+        let text = toml::to_string(&s).unwrap();
+        let back: CaptionSettings = toml::from_str(&text).unwrap();
+        assert_eq!(back.input_trust, vec![InputTrust { step: 2, level: 2 }]);
     }
 
     #[test]
