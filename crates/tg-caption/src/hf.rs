@@ -5,6 +5,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
@@ -38,6 +39,8 @@ pub enum HfError {
         file: String,
         source: std::io::Error,
     },
+    #[error("{file}: download cancelled (the partial file is kept and will resume next time)")]
+    Cancelled { file: String },
 }
 
 /// Either a reqwest error (request stage) or an IO error (stream stage).
@@ -47,6 +50,23 @@ pub enum DownloadSource {
     Request(#[from] reqwest::Error),
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    /// A non-success HTTP status, already described for the user.
+    #[error("{0}")]
+    Http(String),
+}
+
+/// User-facing explanation of a non-success HTTP status. `repo` and `file`
+/// are kept for call-site symmetry; the caller's error variant names them.
+pub fn describe_status(status: u16, _repo: &str, _file: &str) -> String {
+    match status {
+        401 | 403 => "access denied (the repository may be gated or private; accept its \
+                      licence on huggingface.co and set a Hugging Face token)"
+            .to_owned(),
+        404 => "not found (check the repository id and file name)".to_owned(),
+        429 => "rate limited by Hugging Face, try again in a few minutes".to_owned(),
+        500..=599 => format!("Hugging Face server error ({status}), try again later"),
+        other => format!("HTTP {other}"),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,15 +123,25 @@ fn download_client(token: Option<&str>) -> reqwest::blocking::Client {
 /// List the files in a repository (the `siblings` of the model info).
 pub fn list_files(repo: &str, token: Option<&str>) -> Result<Vec<String>, HfError> {
     let url = format!("https://huggingface.co/api/models/{repo}");
-    let info: ModelInfo = api_client(token)
+    let list_error = |source: DownloadSource| HfError::List {
+        repo: repo.to_owned(),
+        source,
+    };
+    let response = api_client(token)
         .get(&url)
         .send()
-        .and_then(|response| response.error_for_status())
-        .and_then(|response| response.json())
-        .map_err(|source| HfError::List {
-            repo: repo.to_owned(),
-            source: DownloadSource::Request(source),
-        })?;
+        .map_err(|source| list_error(DownloadSource::Request(source)))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(list_error(DownloadSource::Http(describe_status(
+            status.as_u16(),
+            repo,
+            "",
+        ))));
+    }
+    let info: ModelInfo = response
+        .json()
+        .map_err(|source| list_error(DownloadSource::Request(source)))?;
     Ok(info
         .siblings
         .into_iter()
@@ -165,13 +195,16 @@ fn send_get(
     request.send()
 }
 
+/// Never-set flag for callers that cannot cancel.
+static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
+
 /// Download one file to `destination_dir`, streaming with a progress
 /// callback `(bytes_done, bytes_total)`; returns the written path.
 ///
 /// The data goes to `<dest>.part`. If that file already exists, the download
-/// resumes from its length. A failed or truncated download keeps the `.part`
-/// file so that trying again resumes it; it is renamed only once the size
-/// is verified.
+/// resumes from its length. A failed, truncated or cancelled download keeps
+/// the `.part` file so that trying again resumes it; it is renamed only once
+/// the size is verified.
 pub fn download_file(
     repo: &str,
     file: &str,
@@ -179,10 +212,35 @@ pub fn download_file(
     destination_dir: &Path,
     progress: &mut impl FnMut(u64, u64),
 ) -> Result<PathBuf, HfError> {
+    download_file_cancellable(
+        repo,
+        file,
+        token,
+        destination_dir,
+        progress,
+        &NEVER_CANCELLED,
+    )
+}
+
+/// Like [`download_file`], but stops early with `HfError::Cancelled` once
+/// `cancel` is set. The `.part` file is kept, so a later call resumes it.
+pub fn download_file_cancellable(
+    repo: &str,
+    file: &str,
+    token: Option<&str>,
+    destination_dir: &Path,
+    progress: &mut impl FnMut(u64, u64),
+    cancel: &AtomicBool,
+) -> Result<PathBuf, HfError> {
     let destination = destination_dir.join(file);
     // Already downloaded (a partial download only ever exists as `.part`).
     if destination.is_file() {
         return Ok(destination);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(HfError::Cancelled {
+            file: file.to_owned(),
+        });
     }
     tracing::info!(repo, file, "downloading model file");
     let url = format!("https://huggingface.co/{repo}/resolve/main/{file}");
@@ -216,10 +274,13 @@ pub fn download_file(
         response = send_get(&client, &url, None)
             .map_err(|source| download_error(DownloadSource::Request(source)))?;
     }
-    let mut response = response.error_for_status().map_err(|source| {
-        tracing::warn!(repo, file, error = %source, "download request failed");
-        download_error(DownloadSource::Request(source))
-    })?;
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        tracing::warn!(repo, file, status, "download request failed");
+        return Err(download_error(DownloadSource::Http(describe_status(
+            status, repo, file,
+        ))));
+    }
 
     // 206 continues the partial file; anything else (200 ignoring Range) starts over.
     let (mut file_handle, offset) = match (response.status(), resume) {
@@ -253,6 +314,17 @@ pub fn download_file(
     let mut last_report: Option<Instant> = None;
     let mut buffer = [0u8; 1 << 16];
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            tracing::info!(
+                repo,
+                file,
+                bytes = downloaded,
+                "download cancelled; partial file kept"
+            );
+            return Err(HfError::Cancelled {
+                file: file.to_owned(),
+            });
+        }
         let read = match response.read(&mut buffer) {
             Ok(read) => read,
             Err(source) => {
@@ -327,7 +399,7 @@ pub fn download_file(
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{plan_resume, range_header, should_report, verify_size};
+    use super::{describe_status, plan_resume, range_header, should_report, verify_size, HfError};
 
     #[test]
     fn repo_validation_catches_bad_ids() {
@@ -378,5 +450,57 @@ mod tests {
             false
         ));
         assert!(should_report(Some(t0), t0 + Duration::from_millis(1), true));
+    }
+
+    #[test]
+    fn cancelled_error_text_keeps_partial_file() {
+        let error = HfError::Cancelled {
+            file: "model.gguf".to_owned(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "model.gguf: download cancelled (the partial file is kept and will resume next time)"
+        );
+    }
+
+    #[test]
+    fn cancelled_download_returns_before_touching_network_or_disk() {
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let dir = std::path::Path::new("/nonexistent-taggui-cancel-test/dir");
+        let result = super::download_file_cancellable(
+            "owner/name",
+            "model.gguf",
+            None,
+            dir,
+            &mut |_, _| {},
+            &cancel,
+        );
+        assert!(matches!(result, Err(HfError::Cancelled { .. })));
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn describe_status_table() {
+        let cases: &[(u16, &str)] = &[
+            (
+                401,
+                "access denied (the repository may be gated or private; accept its licence on huggingface.co and set a Hugging Face token)",
+            ),
+            (
+                403,
+                "access denied (the repository may be gated or private; accept its licence on huggingface.co and set a Hugging Face token)",
+            ),
+            (404, "not found (check the repository id and file name)"),
+            (429, "rate limited by Hugging Face, try again in a few minutes"),
+            (500, "Hugging Face server error (500), try again later"),
+            (503, "Hugging Face server error (503), try again later"),
+            (418, "HTTP 418"),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(
+                describe_status(*status, "owner/name", "file.bin"),
+                *expected
+            );
+        }
     }
 }

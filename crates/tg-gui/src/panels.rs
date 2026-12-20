@@ -1138,15 +1138,20 @@ fn model_manager(ui: &mut egui::Ui, app: &mut TagGuiApp) {
                  selected_tags.csv for WD taggers). Or list files yourself:",
             );
             ui.add(egui::TextEdit::singleline(&mut app.download_files));
-            if ui
-                .add_enabled(
-                    !app.download_active,
-                    egui::Button::new("Download listed files"),
-                )
-                .clicked()
-            {
-                app.start_download();
-            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !app.download_active,
+                        egui::Button::new("Download listed files"),
+                    )
+                    .clicked()
+                {
+                    app.start_download();
+                }
+                if app.download_active && ui.button("Cancel download").clicked() {
+                    app.cancel_download();
+                }
+            });
             for line in &app.download_progress {
                 ui.label(line);
             }

@@ -193,6 +193,8 @@ pub struct TagGuiApp {
     pub download_repo: String,
     pub download_files: String,
     pub download_active: bool,
+    /// Set by `cancel_download`; the worker stops at the next chunk.
+    pub download_cancel: Arc<AtomicBool>,
     pub download_progress: Vec<String>,
     /// File list fetched from the Hub for the current repo (the
     /// auto-install suggestions).
@@ -332,6 +334,7 @@ impl TagGuiApp {
             download_repo: String::new(),
             download_files: String::new(),
             download_active: false,
+            download_cancel: Arc::new(AtomicBool::new(false)),
             download_progress: Vec::new(),
             download_repo_files: Vec::new(),
             download_fetching: false,
@@ -953,6 +956,8 @@ impl TagGuiApp {
         self.download_pending = Some(repo.clone());
         self.download_active = true;
         self.download_progress.clear();
+        self.download_cancel.store(false, Ordering::Relaxed);
+        let cancel = Arc::clone(&self.download_cancel);
         let slot = download_progress_slot();
         let slot_for_worker = Arc::clone(&slot);
         let done = Arc::new(AtomicBool::new(false));
@@ -993,7 +998,7 @@ impl TagGuiApp {
                     slot_lock.push(format!("{file}: downloading..."));
                 }
                 let file_name = file.clone();
-                let result = hf::download_file(
+                let result = hf::download_file_cancellable(
                     &repo,
                     file,
                     None,
@@ -1010,6 +1015,7 @@ impl TagGuiApp {
                             }
                         }
                     },
+                    &cancel,
                 );
                 let mut slot_lock = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 match result {
@@ -1017,6 +1023,13 @@ impl TagGuiApp {
                         if let Some(line) = slot_lock.last_mut() {
                             *line = format!("{file}: saved to {}", path.display());
                         }
+                    }
+                    Err(hf::HfError::Cancelled { .. }) => {
+                        if let Some(line) = slot_lock.last_mut() {
+                            *line = format!("{file}: cancelled (partial file kept)");
+                        }
+                        slot_lock.push("Download cancelled.".to_owned());
+                        break;
                     }
                     Err(error) => {
                         if let Some(line) = slot_lock.last_mut() {
@@ -1031,6 +1044,15 @@ impl TagGuiApp {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
+    }
+
+    /// Ask the running model download to stop. The partial `.part` file is
+    /// kept, so starting the same download again resumes it.
+    pub fn cancel_download(&mut self) {
+        if self.download_active {
+            self.download_cancel.store(true, Ordering::Relaxed);
+            self.log("Canceling download...");
+        }
     }
 
     pub fn start_captioning(&mut self) {
