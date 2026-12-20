@@ -183,6 +183,7 @@ fn start_step(app: &mut TagGuiApp) {
     let image_count = app.chain.targets.len();
     if applies {
         app.push_undo();
+        app.undo_grouped = true;
         app.log(format!(
             "Run Model Chain Step {} ({})",
             app.chain.step_index + 1,
@@ -222,6 +223,11 @@ fn start_step(app: &mut TagGuiApp) {
 }
 
 fn poll(app: &mut TagGuiApp) {
+    // Any end of a chain run (finish, cancel, failure) lands here on a later
+    // frame; a normal captioning run owns the flag itself, so leave it alone.
+    if !app.chain.running && !app.caption_running {
+        app.undo_grouped = false;
+    }
     if !app.chain.running {
         return;
     }

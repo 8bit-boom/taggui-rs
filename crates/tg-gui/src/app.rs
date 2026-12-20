@@ -134,6 +134,10 @@ pub struct TagGuiApp {
     pub caption_workers: Vec<thread::JoinHandle<()>>,
     pub caption_cancel: Arc<AtomicBool>,
     pub caption_running: bool,
+    /// True while one undo entry covers a whole captioning run or chain
+    /// step: `apply_caption_at` then skips its per-image `push_undo`, so a
+    /// run costs one snapshot and one Ctrl+Z reverts all of it.
+    pub undo_grouped: bool,
     pub caption_started_at: Option<std::time::Instant>,
     pub caption_failures: Vec<(String, String)>,
     pub caption_done_count: usize,
@@ -274,6 +278,7 @@ impl TagGuiApp {
             caption_workers: Vec::new(),
             caption_cancel: Arc::new(AtomicBool::new(false)),
             caption_running: false,
+            undo_grouped: false,
             caption_started_at: None,
             caption_failures: Vec::new(),
             caption_done_count: 0,
@@ -688,7 +693,9 @@ impl TagGuiApp {
             return;
         }
         let separator = self.settings.effective_tag_separator();
-        self.push_undo();
+        if !self.undo_grouped {
+            self.push_undo();
+        }
         let tags = add_caption_to_tags(&self.images[index].tags, caption, position, &separator);
         match sidecar::write_tags(&self.images[index].path, &tags, &separator) {
             Ok(()) => {
@@ -1044,6 +1051,11 @@ impl TagGuiApp {
         super::presets::remember_model_settings(self);
         self.caption_workers = started.workers;
         self.caption_running = true;
+        // One undo entry for the whole run, pushed before any caption lands.
+        if self.caption_position != CaptionPosition::DoNotAdd {
+            self.push_undo();
+            self.undo_grouped = true;
+        }
         self.caption_started_at = Some(std::time::Instant::now());
         self.caption_failures.clear();
         self.caption_done_count = 0;
@@ -1124,6 +1136,7 @@ impl TagGuiApp {
     /// Ends the current run: joins workers, logs the summary, and emits
     /// the Python finish alert (log-only, skipped on cancel).
     fn finish_caption_run(&mut self, completed: bool) {
+        self.undo_grouped = false;
         for handle in self.caption_workers.drain(..) {
             let _ = handle.join();
         }
@@ -1145,6 +1158,9 @@ impl TagGuiApp {
                 self.caption_done_count,
                 self.caption_failures.len()
             ));
+            if self.caption_done_count > 0 {
+                self.log("Press Ctrl+Z to undo the whole captioning run.");
+            }
             if self.caption_show_alert {
                 if self.caption_done_count > 0
                     && self.caption_failures.len() >= self.caption_done_count
@@ -1420,6 +1436,11 @@ impl eframe::App for TagGuiApp {
             }
         });
         super::presets::sync_model_settings(self);
+        // No run in flight: nothing may keep the grouped-undo flag set (a chain
+        // canceled by closing its window never reaches its own cleanup).
+        if !self.caption_running && !self.chain.running {
+            self.undo_grouped = false;
+        }
         self.handle_shortcuts(ctx);
         self.poll_background(ctx);
         if self.caption_running {
@@ -1506,6 +1527,48 @@ mod selection_tests {
             .collect();
         app.visible_indices = (0..n).collect();
         app
+    }
+
+    /// Like `app_with`, but each image points at a real file in `dir` so
+    /// `apply_caption_at` can write its sidecar.
+    fn app_with_files(dir: &std::path::Path, n: usize) -> TagGuiApp {
+        let mut app = app_with(n);
+        for (i, image) in app.images.iter_mut().enumerate() {
+            let path = dir.join(format!("{i}.png"));
+            std::fs::write(&path, b"dummy").unwrap();
+            image.path = path;
+        }
+        app
+    }
+
+    #[test]
+    fn grouped_caption_run_is_one_undo_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_with_files(dir.path(), 3);
+        app.push_undo();
+        app.undo_grouped = true;
+        for i in 0..3 {
+            app.apply_caption_at(i, "a cat", CaptionPosition::AfterLastTag);
+        }
+        assert_eq!(app.undo_stack.len(), 1);
+        for image in &app.images {
+            assert!(!image.tags.is_empty());
+        }
+        app.undo();
+        for image in &app.images {
+            assert!(image.tags.is_empty());
+        }
+    }
+
+    #[test]
+    fn ungrouped_captions_push_one_undo_step_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_with_files(dir.path(), 3);
+        assert!(!app.undo_grouped);
+        for i in 0..3 {
+            app.apply_caption_at(i, "a cat", CaptionPosition::AfterLastTag);
+        }
+        assert_eq!(app.undo_stack.len(), 3);
     }
 
     #[test]
