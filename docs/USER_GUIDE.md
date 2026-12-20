@@ -208,7 +208,10 @@ files:
   select that image.
 * **Duplicates...**: finds near-duplicate images by appearance. *Max
   difference* 0 means identical, higher is looser (default 4). Click a file
-  name to select it. Deleting or moving duplicates is up to you.
+  name to select it. **Move extra copies to 'duplicates' folder...** moves
+  every image except the first of each group into a `duplicates` subfolder of
+  the dataset folder, together with its caption files, after a confirmation.
+  Nothing is ever deleted.
 * **Review...**: step through captions. **Approve** and **Flag** mark each
   image and advance to the next unreviewed one; **Retry flagged** re-captions
   the flagged images.
@@ -508,8 +511,9 @@ it started when you close it.
   refusals so they never overwrite a good caption.
 * **Failures list**: after a run, failed images appear under "N failed" with
   **Retry failed** and **Copy errors**; click a row to select that image.
-* **Back up captions before each run** (Settings): copies existing `.txt`
-  files into `.taggui-backup` first.
+* **Back up captions before each run** (Settings, on by default): copies
+  existing `.txt` files into `.taggui-backup` first. The last 5 backups are
+  kept; older ones are deleted after each new backup.
 * **Open logs**: opens the folder that holds the log files.
 * **Recent**: reopens a recently used folder.
 

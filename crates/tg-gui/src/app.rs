@@ -315,6 +315,8 @@ pub struct TagGuiApp {
     pub dupes_max_distance: u32,
     pub dupes_job: Option<DupeJob>,
     pub dupes_groups: Vec<Vec<usize>>,
+    /// The "Move duplicate images?" confirmation is showing.
+    pub dupes_confirm_move: bool,
     /// Caption review window: open flag, and the image indices the reviewer
     /// approved or flagged (cleared when a folder is opened or reloaded,
     /// since they index into `images`).
@@ -466,6 +468,7 @@ impl TagGuiApp {
             dupes_max_distance: 4,
             dupes_job: None,
             dupes_groups: Vec::new(),
+            dupes_confirm_move: false,
             review_open: false,
             reviewed: HashSet::new(),
             flagged: HashSet::new(),
@@ -792,6 +795,7 @@ impl TagGuiApp {
             job.cancel.store(true, Ordering::Relaxed);
         }
         self.dupes_groups.clear();
+        self.dupes_confirm_move = false;
     }
 
     /// Forget the caption review verdicts: they hold indices into `images`.

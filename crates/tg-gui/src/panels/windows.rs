@@ -82,7 +82,7 @@ pub fn dupes_window(ctx: &egui::Context, app: &mut TagGuiApp) {
         .default_width(560.0)
         .open(&mut is_open)
         .show(ctx, |ui| {
-            ui.label("Report only - files are never changed.");
+            ui.label("Finding duplicates changes nothing.");
             egui::Grid::new("dupes_options")
                 .num_columns(2)
                 .show(ui, |ui| {
@@ -144,8 +144,74 @@ pub fn dupes_window(ctx: &egui::Context, app: &mut TagGuiApp) {
                         ui.add_space(4.0);
                     }
                 });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !running && !app.dupes_groups.is_empty(),
+                        egui::Button::new(format!(
+                            "Move extra copies to '{}' folder...",
+                            tg_core::dupemove::DUPLICATES_DIR_NAME
+                        )),
+                    )
+                    .on_hover_text(
+                        "The first image of each group stays. The others move, with their caption files.",
+                    )
+                    .clicked()
+                {
+                    app.dupes_confirm_move = true;
+                }
+            });
+            ui.label("Nothing is ever deleted.");
         });
+    if !is_open {
+        app.dupes_confirm_move = false;
+    }
     app.dupes_open = is_open;
+    let mut move_confirmed = false;
+    if app.dupes_open && app.dupes_confirm_move {
+        let paths: Vec<std::path::PathBuf> =
+            app.images.iter().map(|image| image.path.clone()).collect();
+        let planned = tg_core::dupemove::plan_moves(&app.dupes_groups, &paths).len();
+        let destination = app
+            .folder
+            .as_ref()
+            .map(|folder| {
+                folder
+                    .join(tg_core::dupemove::DUPLICATES_DIR_NAME)
+                    .display()
+                    .to_string()
+            })
+            .unwrap_or_default();
+        let mut decision = None;
+        egui::Window::new("Move duplicate images?")
+            .id(egui::Id::new("move_duplicates_confirm"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "{planned} images will be moved (with their caption files) into {destination}. \
+                     The first image of each group stays. Nothing is deleted."
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button("Move").clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        match decision {
+            Some(true) => move_confirmed = true,
+            Some(false) => app.dupes_confirm_move = false,
+            None => {}
+        }
+    }
+    if move_confirmed {
+        move_duplicates(app);
+    }
     if start {
         start_dupe_scan(ctx, app);
     }
@@ -154,6 +220,39 @@ pub fn dupes_window(ctx: &egui::Context, app: &mut TagGuiApp) {
             app.select(index);
         }
     }
+}
+
+/// Move every extra member of each duplicate group into the `duplicates`
+/// subfolder of the dataset folder (the first member of each group stays).
+/// Unsaved tags are flushed and the folder rescanned first, so the caption
+/// files are current before they move. Nothing is deleted or overwritten.
+fn move_duplicates(app: &mut TagGuiApp) {
+    app.dupes_confirm_move = false;
+    let Some(folder) = app.folder.clone() else {
+        app.log("No folder is open.");
+        return;
+    };
+    let paths: Vec<std::path::PathBuf> =
+        app.images.iter().map(|image| image.path.clone()).collect();
+    let plan = tg_core::dupemove::plan_moves(&app.dupes_groups, &paths);
+    // Flushes tags and rescans; this also clears the duplicate results. The
+    // plan holds paths, so it stays valid after the indices change.
+    app.refresh_folder_images_after_convert();
+    let destination = folder.join(tg_core::dupemove::DUPLICATES_DIR_NAME);
+    let mut moved = 0usize;
+    for (_, from) in &plan {
+        match tg_core::dupemove::move_aside(from, &destination) {
+            Ok(_) => moved += 1,
+            Err(error) => app.log(format!("Could not move {}: {error}", from.display())),
+        }
+    }
+    app.log(format!(
+        "Moved {moved} duplicate images to {}",
+        destination.display()
+    ));
+    // Reload without flushing: the moved images no longer exist at their
+    // old paths, so writing their tags there would recreate caption files.
+    app.open_folder(folder);
 }
 
 /// Dataset health window (report only): thresholds, a run button, a

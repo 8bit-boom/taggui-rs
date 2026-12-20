@@ -3,6 +3,7 @@
 //! byte-parity-tested against the Python app's behavior via golden
 //! fixtures - see PORT_GUIDE.md at the repository root.
 
+pub mod dupemove;
 pub mod dupes;
 pub mod export;
 pub mod filter;

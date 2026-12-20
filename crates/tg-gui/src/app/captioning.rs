@@ -1,5 +1,9 @@
 use super::*;
 
+/// Caption backup folders kept per dataset; older ones are pruned after
+/// each backup.
+const CAPTION_BACKUPS_KEPT: usize = 5;
+
 impl TagGuiApp {
     pub fn start_captioning(&mut self) {
         if self.caption_running {
@@ -94,6 +98,13 @@ impl TagGuiApp {
                 backup_dir.display()
             )),
             Err(error) => self.log(format!("Could not back up captions: {error}")),
+        }
+        match sidecar::prune_backups(&folder, CAPTION_BACKUPS_KEPT) {
+            Ok(0) => {}
+            Ok(removed) => self.log(format!(
+                "Removed {removed} old caption backups (keeping the newest {CAPTION_BACKUPS_KEPT})"
+            )),
+            Err(error) => self.log(format!("Could not clean up old caption backups: {error}")),
         }
     }
 

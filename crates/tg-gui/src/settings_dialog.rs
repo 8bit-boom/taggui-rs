@@ -110,7 +110,8 @@ pub fn settings_window(ctx: &egui::Context, app: &mut TagGuiApp) {
                     )
                     .on_hover_text(
                         "Copies every existing caption (.txt) file into a .taggui-backup \
-                         folder inside the dataset folder before a captioning run starts.",
+                         folder inside the dataset folder before a captioning run starts. \
+                         The newest 5 backups are kept.",
                     );
                     ui.end_row();
                     ui.label("UI scale (%)");

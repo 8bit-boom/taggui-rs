@@ -107,6 +107,33 @@ pub fn backup_all(
     Ok((backup_dir, sidecars.len()))
 }
 
+/// Delete all but the newest `keep` timestamp folders inside
+/// `<backup_root>/.taggui-backup/`. Folder names are `YYYYMMDD-HHMMSS`, so
+/// sorting by name is chronological. Non-directory entries are left alone,
+/// and a missing backup folder is not an error. Returns how many folders were
+/// removed.
+pub fn prune_backups(backup_root: &Path, keep: usize) -> std::io::Result<usize> {
+    let backups = backup_root.join(".taggui-backup");
+    let entries = match fs::read_dir(&backups) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    let mut folders: Vec<(std::ffi::OsString, PathBuf)> = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            folders.push((entry.file_name(), entry.path()));
+        }
+    }
+    folders.sort_by(|a, b| a.0.cmp(&b.0));
+    let remove_count = folders.len().saturating_sub(keep);
+    for (_, path) in &folders[..remove_count] {
+        fs::remove_dir_all(path)?;
+    }
+    Ok(remove_count)
+}
+
 /// `YYYYMMDD-HHMMSS` (UTC) for the given instant. Uses plain civil-date
 /// arithmetic so no date/time crate is needed.
 fn backup_folder_name(now: SystemTime) -> String {
@@ -245,6 +272,65 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["top.png"]);
+    }
+
+    #[test]
+    fn prune_keeps_newest_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backups = root.join(".taggui-backup");
+        for name in [
+            "20240101-000000",
+            "20240103-000000",
+            "20240102-000000",
+            "20240104-000000",
+        ] {
+            fs::create_dir_all(backups.join(name)).unwrap();
+            write_file(&backups.join(name).join("a.txt"), b"tag");
+        }
+
+        let removed = prune_backups(root, 2).unwrap();
+
+        assert_eq!(removed, 2);
+        let mut left: Vec<String> = fs::read_dir(&backups)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["20240103-000000", "20240104-000000"]);
+    }
+
+    #[test]
+    fn prune_is_noop_when_fewer_than_keep() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backups = root.join(".taggui-backup");
+        fs::create_dir_all(backups.join("20240101-000000")).unwrap();
+        fs::create_dir_all(backups.join("20240102-000000")).unwrap();
+
+        assert_eq!(prune_backups(root, 5).unwrap(), 0);
+        assert!(backups.join("20240101-000000").is_dir());
+        assert!(backups.join("20240102-000000").is_dir());
+    }
+
+    #[test]
+    fn prune_ignores_files_and_missing_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // No backup folder yet.
+        assert_eq!(prune_backups(root, 5).unwrap(), 0);
+
+        let backups = root.join(".taggui-backup");
+        fs::create_dir_all(&backups).unwrap();
+        write_file(&backups.join("stray.txt"), b"not a backup");
+        for name in ["20240101-000000", "20240102-000000", "20240103-000000"] {
+            fs::create_dir_all(backups.join(name)).unwrap();
+        }
+
+        assert_eq!(prune_backups(root, 1).unwrap(), 2);
+        assert!(backups.join("stray.txt").is_file());
+        assert!(backups.join("20240103-000000").is_dir());
+        assert!(!backups.join("20240101-000000").exists());
     }
 
     #[test]
