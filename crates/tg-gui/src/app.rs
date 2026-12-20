@@ -142,6 +142,8 @@ pub struct TagGuiApp {
     pub collapse_whitespace: bool,
     pub trigger_word: String,
     pub trigger_prepend: bool,
+    /// Skip refusal-like or too-short captions (`postprocess::validate_caption`).
+    pub validate_captions: bool,
     /// Selected index in the generation/load preset pickers.
     pub generation_preset_index: usize,
     pub load_preset_index: usize,
@@ -299,6 +301,7 @@ impl TagGuiApp {
             collapse_whitespace: true,
             trigger_word: String::new(),
             trigger_prepend: true,
+            validate_captions: true,
             generation_preset_index: 0,
             load_preset_index: 0,
             caption_results: caption_rx,

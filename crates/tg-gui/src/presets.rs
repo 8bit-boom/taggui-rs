@@ -429,6 +429,7 @@ pub fn capture_caption_settings(app: &crate::app::TagGuiApp) -> CaptionSettings 
         collapse_whitespace: app.collapse_whitespace,
         trigger_word: app.trigger_word.clone(),
         trigger_prepend: app.trigger_prepend,
+        validate_captions: app.validate_captions,
     }
 }
 
@@ -599,6 +600,7 @@ pub fn apply_caption_settings(app: &mut crate::app::TagGuiApp, saved: &CaptionSe
     app.collapse_whitespace = saved.collapse_whitespace;
     app.trigger_word = saved.trigger_word.clone();
     app.trigger_prepend = saved.trigger_prepend;
+    app.validate_captions = saved.validate_captions;
     // The form now refers to this model on purpose (a profile, a chain step,
     // a backend switch): not a change that should swap in other settings.
     app.model_key = model_key(app).unwrap_or_default();
@@ -693,9 +695,11 @@ mod model_memory_tests {
         app.collapse_whitespace = false;
         app.trigger_word = "ohwx".into();
         app.trigger_prepend = false;
+        app.validate_captions = false;
         let snapshot = capture_caption_settings(&app);
         assert!(!snapshot.strip_markdown);
         assert_eq!(snapshot.trigger_word, "ohwx");
+        assert!(!snapshot.validate_captions);
         let mut fresh = TagGuiApp::new(Settings::default());
         apply_caption_settings(&mut fresh, &snapshot);
         assert!(!fresh.strip_markdown);
@@ -703,6 +707,7 @@ mod model_memory_tests {
         assert!(!fresh.collapse_whitespace);
         assert_eq!(fresh.trigger_word, "ohwx");
         assert!(!fresh.trigger_prepend);
+        assert!(!fresh.validate_captions);
     }
 
     #[test]

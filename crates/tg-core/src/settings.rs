@@ -146,6 +146,9 @@ pub struct CaptionSettings {
     pub collapse_whitespace: bool,
     pub trigger_word: String,
     pub trigger_prepend: bool,
+    /// Skip captions that look like a model refusal or are empty: they are
+    /// reported as failures and not saved (see `postprocess::validate_caption`).
+    pub validate_captions: bool,
 }
 
 impl Default for CaptionSettings {
@@ -184,6 +187,7 @@ impl Default for CaptionSettings {
             collapse_whitespace: true,
             trigger_word: String::new(),
             trigger_prepend: true,
+            validate_captions: true,
         }
     }
 }
@@ -366,6 +370,14 @@ mod tests {
                 ..CaptionSettings::default()
             }
         );
+    }
+
+    #[test]
+    fn old_caption_settings_load_validate_captions_default() {
+        let old = "backend = \"remote\"\nstrip_preamble = false\n";
+        let loaded: CaptionSettings = toml::from_str(old).unwrap();
+        assert!(loaded.validate_captions);
+        assert!(!loaded.strip_preamble);
     }
 
     #[test]

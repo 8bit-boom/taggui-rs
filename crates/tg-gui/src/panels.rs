@@ -566,6 +566,19 @@ fn output_cleanup_section(ui: &mut egui::Ui, app: &mut TagGuiApp) {
                     );
                 });
                 ui.end_row();
+                hint_label(
+                    ui,
+                    "Refusals",
+                    "Model replies such as \"I'm sorry, I cannot...\" and empty or very short captions.",
+                );
+                ui.checkbox(
+                    &mut app.validate_captions,
+                    "Skip captions that look like refusals or are empty",
+                )
+                .on_hover_text(
+                    "Such captions are reported as failures and not saved, so they never overwrite a good caption. Use Retry failed afterwards.",
+                );
+                ui.end_row();
             });
         });
 }

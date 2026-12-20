@@ -14,7 +14,7 @@ use std::thread::JoinHandle;
 use tg_caption::client::{caption_image_with_retry, EndpointConfig, GenerationParams};
 use tg_caption::local::{self, LocalModelConfig};
 use tg_caption::wd_tagger::WdTaggerSettings;
-use tg_core::postprocess::PostProcess;
+use tg_core::postprocess::{validate_caption, PostProcess};
 use tg_core::settings::CaptionSettings;
 
 use crate::app::CaptionResult;
@@ -52,12 +52,14 @@ fn image_prompt(template: &str, path: &Path, separator: &str) -> String {
 /// save it next to the image as `<name>.think.txt`, and return only the
 /// answer (`tidy` also applies the local engine's caption cleanup). The
 /// Output cleanup settings then run on the answer; an answer that cleans up
-/// to nothing is a failure for this image.
+/// to nothing is a failure for this image. With `validate`, a refusal or
+/// too-short caption is a failure too, so it is never saved.
 fn finish_caption(
     image: &Path,
     raw: String,
     keep_thinking: bool,
     tidy: bool,
+    validate: bool,
     post: &PostProcess,
 ) -> Result<String, String> {
     let answer = if keep_thinking {
@@ -78,10 +80,12 @@ fn finish_caption(
     };
     let caption = post.apply(&answer);
     if caption.is_empty() {
-        Err(String::from("empty caption after cleanup"))
-    } else {
-        Ok(caption)
+        return Err(String::from("empty caption after cleanup"));
     }
+    if validate {
+        validate_caption(&caption)?;
+    }
+    Ok(caption)
 }
 
 pub fn spawn_caption_run(
@@ -98,6 +102,7 @@ pub fn spawn_caption_run(
         trigger_word: settings.trigger_word.clone(),
         trigger_prepend: settings.trigger_prepend,
     };
+    let validate = settings.validate_captions;
     tracing::info!(
         backend = %settings.backend,
         images = options.targets.len(),
@@ -222,7 +227,14 @@ pub fn spawn_caption_run(
                         let (caption, error) =
                             match (progress.caption, paths_for_result.get(&progress.index)) {
                                 (Some(raw), Some(path)) => {
-                                    match finish_caption(path, raw, keep_thinking, true, &post) {
+                                    match finish_caption(
+                                        path,
+                                        raw,
+                                        keep_thinking,
+                                        true,
+                                        validate,
+                                        &post,
+                                    ) {
                                         Ok(caption) => (Some(caption), progress.error),
                                         Err(error) => (None, Some(error)),
                                     }
@@ -348,6 +360,7 @@ pub fn spawn_caption_run(
                                 caption,
                                 params.keep_thinking && !params.disable_thinking,
                                 false,
+                                validate,
                                 &post,
                             ) {
                                 Ok(caption) => (Some(caption), None),
@@ -381,12 +394,48 @@ mod tests {
         };
         let image = Path::new("/nonexistent/image.png");
         assert_eq!(
-            finish_caption(image, "```\n```".into(), false, false, &post),
+            finish_caption(image, "```\n```".into(), false, false, false, &post),
             Err(String::from("empty caption after cleanup"))
         );
         assert_eq!(
-            finish_caption(image, "**Hi**".into(), false, false, &post),
+            finish_caption(image, "**Hi**".into(), false, false, false, &post),
             Ok(String::from("Hi"))
+        );
+    }
+
+    #[test]
+    fn refusal_is_a_failure_only_when_validation_is_on() {
+        let post = PostProcess::default();
+        let image = Path::new("/nonexistent/image.png");
+        let refusal = "I'm sorry, I can't see the image.";
+        assert_eq!(
+            finish_caption(image, refusal.into(), false, false, true, &post),
+            Err(format!("model refused: {refusal}"))
+        );
+        assert_eq!(
+            finish_caption(image, refusal.into(), false, false, false, &post),
+            Ok(refusal.to_string())
+        );
+    }
+
+    #[test]
+    fn short_caption_is_a_failure_only_when_validation_is_on() {
+        let post = PostProcess::default();
+        let image = Path::new("/nonexistent/image.png");
+        assert_eq!(
+            finish_caption(image, "ok".into(), false, false, true, &post),
+            Err(String::from("caption is too short"))
+        );
+        assert_eq!(
+            finish_caption(
+                image,
+                "A sorry-looking dog".into(),
+                false,
+                false,
+                true,
+                &post
+            ),
+            Ok(String::from("A sorry-looking dog"))
         );
     }
 }

@@ -14,6 +14,53 @@ const PREAMBLE_PREFIXES: [&str; 7] = [
     "ok,",
 ];
 
+/// Lowercase openings of a model's apology or refusal ("I'm sorry, I cannot
+/// ...") rather than a caption.
+const REFUSAL_PREFIXES: [&str; 11] = [
+    "i'm sorry",
+    "i am sorry",
+    "i cannot",
+    "i can't",
+    "i can not",
+    "i'm unable",
+    "i am unable",
+    "sorry,",
+    "as an ai",
+    "i apologize",
+    "unfortunately, i",
+];
+
+/// Shortest caption accepted, in characters (after trimming).
+const MIN_CAPTION_CHARS: usize = 3;
+
+/// How much of a refusal is quoted in its error message.
+const REFUSAL_QUOTE_CHARS: usize = 60;
+
+/// Check a finished caption before it is saved. Empty and very short text is
+/// rejected, and so is a reply that opens like an apology or refusal.
+///
+/// This is a deliberately conservative prefix heuristic, so it also rejects
+/// some legitimate captions: "I cannot stress how..." is treated as a
+/// refusal. Only use it when the user has turned the validation setting on.
+pub fn validate_caption(text: &str) -> Result<(), String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(String::from("caption is empty"));
+    }
+    if trimmed.chars().count() < MIN_CAPTION_CHARS {
+        return Err(String::from("caption is too short"));
+    }
+    let lower = trimmed.to_lowercase();
+    if REFUSAL_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
+        let quoted: String = trimmed.chars().take(REFUSAL_QUOTE_CHARS).collect();
+        return Err(format!("model refused: {quoted}"));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PostProcess {
     pub strip_markdown: bool,
@@ -340,5 +387,87 @@ mod tests {
         let post = PostProcess::default();
         assert!(post.is_noop());
         assert_eq!(post.apply("  **x**\n\n\n"), "  **x**\n\n\n");
+    }
+
+    #[test]
+    fn validate_caption_rejects_empty_and_short_text() {
+        let cases = [
+            ("", "caption is empty"),
+            ("   \n\t ", "caption is empty"),
+            ("ab", "caption is too short"),
+            ("  ab  ", "caption is too short"),
+            ("é🐈", "caption is too short"),
+            ("日本", "caption is too short"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                validate_caption(input),
+                Err(expected.to_string()),
+                "input: {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_caption_accepts_ordinary_captions() {
+        let cases = [
+            "abc",
+            "A red car parked by a wall.",
+            "日本語",
+            "café 🐈 on a sofa",
+            "A sorry-looking dog on the grass",
+            "A sorry dog",
+            "Unfortunately the dog is brown",
+            "I see a red car",
+        ];
+        for input in cases {
+            assert_eq!(validate_caption(input), Ok(()), "input: {input:?}");
+        }
+    }
+
+    #[test]
+    fn validate_caption_rejects_refusal_openings() {
+        let cases = [
+            "I'm sorry, I can't see that.",
+            "I am sorry, but this image is blocked",
+            "I cannot describe this image.",
+            "I can't tell what's in this one",
+            "I can not help with that",
+            "I'm unable to view the picture",
+            "I am unable to comply",
+            "Sorry, the image is too dark.",
+            "As an AI, I do not have eyes",
+            "I apologize, but I cannot",
+            "Unfortunately, I cannot tell",
+            "  I'm sorry  ",
+            "I CANNOT do it",
+        ];
+        for input in cases {
+            let quoted: String = input.trim().chars().take(60).collect();
+            assert_eq!(
+                validate_caption(input),
+                Err(format!("model refused: {quoted}")),
+                "input: {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_caption_known_false_positive_is_rejected() {
+        // Known limitation of the prefix heuristic: a caption that opens with
+        // "I cannot" is treated as a refusal even when it is not one.
+        assert!(validate_caption("I cannot stress how much this dog loves the sun").is_err());
+    }
+
+    #[test]
+    fn validate_caption_quotes_at_most_sixty_characters() {
+        let long = format!("I'm sorry, {}", "x".repeat(100));
+        let expected = format!("model refused: {}", &long[..60]);
+        assert_eq!(validate_caption(&long), Err(expected));
+        // Multi-byte characters must be cut on a character boundary.
+        let wide = format!("I cannot {}", "日".repeat(80));
+        let message = validate_caption(&wide).unwrap_err();
+        let quoted = message.strip_prefix("model refused: ").unwrap();
+        assert_eq!(quoted.chars().count(), 60);
     }
 }
