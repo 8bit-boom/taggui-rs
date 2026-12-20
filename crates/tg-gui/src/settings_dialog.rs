@@ -35,7 +35,7 @@ pub fn apply_appearance(ctx: &egui::Context, app: &mut TagGuiApp) {
         } else {
             egui::Visuals::light()
         };
-        style.visuals.override_text_color = high_contrast.then(|| {
+        style.visuals.override_text_color = high_contrast.then_some({
             if style.visuals.dark_mode {
                 egui::Color32::WHITE
             } else {
@@ -43,9 +43,9 @@ pub fn apply_appearance(ctx: &egui::Context, app: &mut TagGuiApp) {
             }
         });
         if high_contrast {
-            style.visuals.selection.stroke = egui::Stroke::new(2.0, style.visuals.text_color());
+            style.visuals.selection.stroke = egui::Stroke::new(2.0_f32, style.visuals.text_color());
             style.visuals.widgets.inactive.bg_stroke =
-                egui::Stroke::new(1.0, style.visuals.text_color());
+                egui::Stroke::new(1.0_f32, style.visuals.text_color());
         }
         for (text_style, scale) in [
             (Small, 0.75),
