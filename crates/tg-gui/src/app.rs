@@ -363,6 +363,7 @@ pub struct TagGuiApp {
 
 impl TagGuiApp {
     pub fn new(settings: Settings) -> Self {
+        let template_pick = crate::panels::template_pick_from_settings(&settings);
         let (show_presets, show_tags, show_captioner, show_dataset) = (
             settings.show_presets,
             settings.show_tags,
@@ -384,7 +385,7 @@ impl TagGuiApp {
             grid_view: false,
             settings_open: false,
             vllm: Default::default(),
-            template_pick: (0, 0, 0),
+            template_pick,
             token_counter: None,
             tag_list: Default::default(),
             applied_appearance: None,

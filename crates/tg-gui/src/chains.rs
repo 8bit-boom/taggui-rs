@@ -674,9 +674,7 @@ fn step_editor(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize, running: bo
 /// "Add to the current prompt" ticked.
 fn template_picker(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize) {
     use tg_caption::prompt_templates::{CAPTIONERS, PURPOSES};
-    let pick_id = ui.id().with("chain_template_pick");
-    let (mut model, mut purpose, mut captioner): (usize, usize, usize) =
-        ui.data(|data| data.get_temp(pick_id)).unwrap_or((0, 0, 0));
+    let (mut model, mut purpose, mut captioner) = app.template_pick;
     ui.horizontal_wrapped(|ui| {
         ui.label("Prompt template:");
         egui::ComboBox::from_id_salt("chain_tpl_model")
@@ -720,7 +718,7 @@ fn template_picker(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize) {
             }
         }
     });
-    ui.data_mut(|data| data.insert_temp(pick_id, (model, purpose, captioner)));
+    crate::panels::store_template_pick(app, (model, purpose, captioner));
 }
 
 pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {

@@ -542,7 +542,8 @@ one from the drop-down:
 **Prompt template picker.** The editor has the same prompt template library as
 the Auto-Captioner (target model, purpose, captioning model). Choose them and
 press **Use as prompt** to set the step's prompt, with no need to leave the
-window.
+window. The choices are shared with the Auto-Captioner's template picker and
+remembered between sessions.
 
 **Combining a recipe with a prompt template.** A recipe normally replaces the
 step's prompt. Tick **Add to the current prompt instead of replacing it**

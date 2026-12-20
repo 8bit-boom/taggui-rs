@@ -756,6 +756,48 @@ pub fn build_template_prompt(model: &str, purpose: &str, captioner: &str) -> Opt
     )
 }
 
+fn index_of(list: &[&str], name: &str) -> usize {
+    list.iter().position(|item| *item == name).unwrap_or(0)
+}
+
+/// The saved picker choices as list indexes (unknown or empty names fall back
+/// to the first entry).
+pub fn template_pick_from_settings(
+    settings: &tg_core::settings::Settings,
+) -> (usize, usize, usize) {
+    use tg_caption::prompt_templates::{CAPTIONERS, PURPOSES};
+    (
+        index_of(&TEMPLATE_MODELS, &settings.template_model),
+        index_of(&PURPOSES, &settings.template_purpose),
+        index_of(&CAPTIONERS, &settings.template_captioner),
+    )
+}
+
+/// Remember the picker choices (shared by the Auto-Captioner and the chain
+/// editor) and save them when they changed.
+pub fn store_template_pick(app: &mut TagGuiApp, pick: (usize, usize, usize)) {
+    use tg_caption::prompt_templates::{CAPTIONERS, PURPOSES};
+    app.template_pick = pick;
+    let names = (
+        TEMPLATE_MODELS[pick.0].to_string(),
+        PURPOSES[pick.1].to_string(),
+        CAPTIONERS[pick.2].to_string(),
+    );
+    let saved = (
+        app.settings.template_model.clone(),
+        app.settings.template_purpose.clone(),
+        app.settings.template_captioner.clone(),
+    );
+    if names != saved {
+        (
+            app.settings.template_model,
+            app.settings.template_purpose,
+            app.settings.template_captioner,
+        ) = names;
+        crate::presets::persist(app);
+    }
+}
+
 fn prompt_template_picker(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     use tg_caption::prompt_templates::{CAPTIONERS, PURPOSES};
     let (mut model, mut purpose, mut captioner) = app.template_pick;
@@ -790,7 +832,7 @@ fn prompt_template_picker(ui: &mut egui::Ui, app: &mut TagGuiApp) {
                 ui.selectable_value(&mut captioner, i, *name);
             }
         });
-    app.template_pick = (model, purpose, captioner);
+    store_template_pick(app, (model, purpose, captioner));
     if ui.button("Insert prompt template").clicked() {
         if let Some(prompt) = build_template_prompt(
             TEMPLATE_MODELS[model],
@@ -1340,6 +1382,27 @@ mod template_tests {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saved_template_choices_map_to_indexes_with_fallback() {
+        let mut settings = tg_core::settings::Settings::default();
+        assert_eq!(super::template_pick_from_settings(&settings), (0, 0, 0));
+        settings.template_model = "Flux.2".into();
+        settings.template_purpose = "Cosmic horror".into();
+        settings.template_captioner = "Gemma 4".into();
+        let (model, purpose, captioner) = super::template_pick_from_settings(&settings);
+        assert_eq!(super::TEMPLATE_MODELS[model], "Flux.2");
+        assert_eq!(
+            tg_caption::prompt_templates::PURPOSES[purpose],
+            "Cosmic horror"
+        );
+        assert_eq!(
+            tg_caption::prompt_templates::CAPTIONERS[captioner],
+            "Gemma 4"
+        );
+        settings.template_model = "Removed model".into();
+        assert_eq!(super::template_pick_from_settings(&settings).0, 0);
+    }
+
     use super::grid_columns;
 
     #[test]

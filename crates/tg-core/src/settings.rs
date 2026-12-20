@@ -64,6 +64,12 @@ pub struct Settings {
     pub window_maximized: bool,
     /// Open the most recent folder automatically at startup.
     pub reopen_last_folder: bool,
+    /// Last prompt-template picker choices (target model, purpose,
+    /// captioning model), by name, shared by the Auto-Captioner and the
+    /// model-chain editor. Empty = first entry.
+    pub template_model: String,
+    pub template_purpose: String,
+    pub template_captioner: String,
     /// Copy every existing caption (.txt) file into a `.taggui-backup`
     /// folder before a captioning run starts. On by default; the newest
     /// backups are kept (see `sidecar::prune_backups`).
@@ -266,6 +272,9 @@ impl Default for Settings {
             window_size: None,
             window_maximized: false,
             reopen_last_folder: true,
+            template_model: String::new(),
+            template_purpose: String::new(),
+            template_captioner: String::new(),
             backup_before_caption_run: true,
             theme: "system".to_owned(),
             high_contrast: false,
