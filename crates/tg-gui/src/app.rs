@@ -14,6 +14,7 @@ use egui::{ColorImage, Key, TextureHandle, TextureOptions};
 use tg_caption::hf;
 use tg_core::filter::Filter;
 use tg_core::image_entry::ImageEntry;
+use tg_core::runmanifest::RunManifest;
 use tg_core::settings::Settings;
 use tg_core::sidecar;
 use tg_core::tags::{add_caption_to_tags, CaptionPosition};
@@ -249,6 +250,16 @@ pub struct TagGuiApp {
     pub retry_targets: Option<Vec<usize>>,
     pub caption_done_count: usize,
     pub caption_target_count: usize,
+    /// Manifest of the current captioning run, mirrored to `.taggui-run` in
+    /// the folder. Kept in memory after an unfinished run so it can resume.
+    pub run_manifest: Option<RunManifest>,
+    /// When the manifest file was last written. Writes during a run are
+    /// throttled to one per `RUN_MANIFEST_WRITE_INTERVAL`.
+    pub run_manifest_written_at: Option<std::time::Instant>,
+    /// An interrupted run that can be resumed: (images done, images in the
+    /// run, indices still to caption). Set when a folder with such a run is
+    /// opened, or when a run ends unfinished.
+    pub resumable_run: Option<(usize, usize, Vec<usize>)>,
     /// Multi-image caption confirmation modal (Python
     /// `CaptionMultipleImagesDialog`) is open.
     pub caption_confirm_open: bool,
@@ -432,6 +443,9 @@ impl TagGuiApp {
             retry_targets: None,
             caption_done_count: 0,
             caption_target_count: 0,
+            run_manifest: None,
+            run_manifest_written_at: None,
+            resumable_run: None,
             caption_confirm_open: false,
             caption_confirm_show_alert: true,
             caption_show_alert: false,
@@ -580,6 +594,7 @@ impl TagGuiApp {
                 self.redo_stack.clear();
                 self.apply_filter();
                 self.log(format!("Opened {} images in {}", count, folder.display()));
+                self.detect_resumable_run(&folder);
                 let entry = folder.display().to_string();
                 self.settings.recent_folders.retain(|f| f != &entry);
                 self.settings.recent_folders.insert(0, entry);

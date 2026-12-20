@@ -875,6 +875,27 @@ fn run_controls(ui: &mut egui::Ui, app: &mut TagGuiApp) {
                 app.start_captioning();
             }
         }
+        if !app.caption_running {
+            let remaining_count = app.resumable_run.as_ref().map(|(_, _, rest)| rest.len());
+            if let Some(remaining_count) = remaining_count {
+                let enabled = !app.chain.running && !app.ai_compare.running;
+                let clicked = ui
+                    .add_enabled(
+                        enabled,
+                        egui::Button::new(format!(
+                            "Resume interrupted run ({remaining_count} remaining)"
+                        )),
+                    )
+                    .on_hover_text(
+                        "Captions the images the last run did not finish. \
+                        Uses the current Auto-Captioner settings.",
+                    )
+                    .clicked();
+                if clicked {
+                    app.resume_interrupted_run();
+                }
+            }
+        }
         if app.caption_running {
             let done = app.caption_done_count;
             let total = app.caption_target_count;

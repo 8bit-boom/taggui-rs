@@ -3,6 +3,29 @@ use super::*;
 /// Caption backup folders kept per dataset; older ones are pruned after
 /// each backup.
 const CAPTION_BACKUPS_KEPT: usize = 5;
+/// Smallest gap between two writes of the run manifest during a run. The
+/// final write when the run ends is never throttled.
+const RUN_MANIFEST_WRITE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// File name of a path as a string ("" when there is none).
+fn file_name_string(path: &std::path::Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Indices of the images (in `names` order) that an unfinished run still
+/// has to caption, matched by file name.
+pub(crate) fn remaining_indices(manifest: &RunManifest, names: &[String]) -> Vec<usize> {
+    let remaining: HashSet<String> = manifest.remaining().into_iter().collect();
+    names
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| remaining.contains(name.as_str()))
+        .map(|(index, _)| index)
+        .collect()
+}
 
 impl TagGuiApp {
     pub fn start_captioning(&mut self) {
@@ -28,6 +51,10 @@ impl TagGuiApp {
         // The override applies to this run only.
         self.retry_targets = None;
         let target_indices: Vec<usize> = targets.iter().map(|(index, _)| *index).collect();
+        let target_names: Vec<String> = targets
+            .iter()
+            .map(|(_, path)| file_name_string(path))
+            .collect();
         let (sender, receiver) = mpsc::channel();
         self.caption_results = receiver;
         self.caption_cancel = Arc::new(AtomicBool::new(false));
@@ -61,6 +88,18 @@ impl TagGuiApp {
         crate::presets::remember_model_settings(self);
         self.caption_workers = started.workers;
         self.caption_running = true;
+        // The run is real now: a manifest lets it resume if it is interrupted.
+        self.resumable_run = None;
+        let started_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0);
+        self.run_manifest = Some(RunManifest::new(
+            started_unix,
+            &settings.backend,
+            target_names,
+        ));
+        self.write_run_manifest();
         if self.settings.backup_before_caption_run {
             self.backup_captions_before_run(&target_indices);
         }
@@ -173,6 +212,7 @@ impl TagGuiApp {
                 let elapsed = result.elapsed_seconds;
                 self.log(format!("{name} ({elapsed:.1} s): {caption}"));
                 self.apply_caption(result.index, &caption);
+                self.record_run_progress(result.index);
             }
             (None, Some(error)) => {
                 let path = &self.images[result.index].path;
@@ -232,6 +272,7 @@ impl TagGuiApp {
             0.0
         };
         let canceled = self.caption_cancel.load(Ordering::Relaxed);
+        self.finish_run_manifest(completed && !canceled);
         if completed {
             // Only the run's own finish-alert choice decides whether the OS
             // is asked for attention; `update()` checks window focus.
@@ -271,10 +312,143 @@ impl TagGuiApp {
         self.caption_show_alert = false;
     }
 
+    /// Resumes an interrupted run: captions the images it still has to do,
+    /// with the current Auto-Captioner settings. Skips the confirmation, like
+    /// "Retry failed".
+    pub fn resume_interrupted_run(&mut self) {
+        if self.caption_running {
+            return;
+        }
+        let Some((_, _, remaining)) = self.resumable_run.take() else {
+            return;
+        };
+        self.retry_targets = Some(remaining);
+        self.start_captioning();
+    }
+
+    /// Looks for an unfinished run in `folder` (its `.taggui-run` file) and
+    /// offers to resume it. Called after the folder's images are loaded.
+    pub(super) fn detect_resumable_run(&mut self, folder: &std::path::Path) {
+        self.resumable_run = None;
+        let Some(manifest) = RunManifest::load(folder) else {
+            return;
+        };
+        if manifest.remaining().is_empty() {
+            if let Err(error) = RunManifest::clear(folder) {
+                tracing::warn!(error = %error, "could not remove the finished run manifest");
+            }
+            return;
+        }
+        self.offer_resume(&manifest);
+        if let Some((done, total, _)) = self.resumable_run {
+            self.log(format!(
+                "An interrupted captioning run was found ({done} of {total} images done). \
+                Use 'Resume interrupted run' in the Auto-Captioner."
+            ));
+        }
+    }
+
+    /// Sets `resumable_run` from `manifest` when some of its images are still
+    /// in the image list; clears it otherwise.
+    fn offer_resume(&mut self, manifest: &RunManifest) {
+        let names: Vec<String> = self
+            .images
+            .iter()
+            .map(|image| file_name_string(&image.path))
+            .collect();
+        let remaining = remaining_indices(manifest, &names);
+        self.resumable_run = if remaining.is_empty() {
+            None
+        } else {
+            Some((manifest.done.len(), manifest.targets.len(), remaining))
+        };
+    }
+
+    /// Notes that the image at `index` was captioned, and writes the manifest
+    /// unless a write happened less than `RUN_MANIFEST_WRITE_INTERVAL` ago
+    /// (the end of the run writes the rest).
+    fn record_run_progress(&mut self, index: usize) {
+        let Some(image) = self.images.get(index) else {
+            return;
+        };
+        let name = file_name_string(&image.path);
+        let Some(manifest) = self.run_manifest.as_mut() else {
+            return;
+        };
+        manifest.mark_done(&name);
+        let due = match self.run_manifest_written_at {
+            None => true,
+            Some(written) => written.elapsed() >= RUN_MANIFEST_WRITE_INTERVAL,
+        };
+        if due {
+            self.write_run_manifest();
+        }
+    }
+
+    /// Writes the in-memory manifest to the folder. A failure is logged and
+    /// never stops the run (for example a read-only folder).
+    fn write_run_manifest(&mut self) {
+        self.run_manifest_written_at = Some(std::time::Instant::now());
+        let (Some(manifest), Some(folder)) = (self.run_manifest.as_ref(), self.folder.as_ref())
+        else {
+            return;
+        };
+        if let Err(error) = manifest.save(folder) {
+            tracing::warn!(
+                folder = %folder.display(),
+                error = %error,
+                "could not save the captioning run manifest"
+            );
+        }
+    }
+
+    /// End-of-run bookkeeping for the manifest. A run that reported every
+    /// target is finished: its manifest is removed. Otherwise the final state
+    /// is written and the run is offered for resuming.
+    fn finish_run_manifest(&mut self, all_done: bool) {
+        if all_done {
+            self.run_manifest = None;
+            if let Some(folder) = self.folder.as_ref() {
+                if let Err(error) = RunManifest::clear(folder) {
+                    tracing::warn!(error = %error, "could not remove the finished run manifest");
+                }
+            }
+            return;
+        }
+        if let Some(manifest) = self.run_manifest.clone() {
+            self.write_run_manifest();
+            self.offer_resume(&manifest);
+        }
+    }
+
     pub fn stop_captioning(&mut self) {
         if self.caption_running {
             self.caption_cancel.store(true, Ordering::Relaxed);
             self.log("Canceling captioning...");
         }
+    }
+}
+
+#[cfg(test)]
+mod run_manifest_tests {
+    use super::*;
+
+    #[test]
+    fn remaining_indices_match_by_file_name() {
+        let mut manifest = RunManifest::new(
+            1,
+            "remote",
+            vec!["b.png".into(), "missing.png".into(), "d.png".into()],
+        );
+        manifest.mark_done("b.png");
+        let names: Vec<String> = ["a.png", "b.png", "c.png", "d.png"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        // "b.png" is done, "missing.png" is not in the folder, "a.png" and
+        // "c.png" were never targets.
+        assert_eq!(remaining_indices(&manifest, &names), vec![3]);
+        manifest.mark_done("d.png");
+        assert_eq!(remaining_indices(&manifest, &names), Vec::<usize>::new());
     }
 }

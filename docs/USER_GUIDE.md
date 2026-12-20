@@ -349,6 +349,17 @@ options) can be saved as a named **profile** with **Save Profile**, and loaded
 or deleted from the profile row. Use profiles for setups such as "WD tags" and
 "Qwen3.8 natural language".
 
+### Interrupted runs
+
+While a captioning run is going, the folder holds a small hidden `.taggui-run`
+file that lists the images the run still has to do. If the app closes or the
+run is cancelled before every image is done, the file is kept. When you open
+the folder again, the app says how many images were done and the Auto-Captioner
+shows **Resume interrupted run (N remaining)**. It captions only the images that
+are left, using the Auto-Captioner settings as they are now. A run that reports
+every image is finished and removes the file. The file is safe to delete; that
+only forgets the interrupted run.
+
 ## 10. Prompt templates
 
 The prompt box has a template picker with three choices and an **Insert prompt
@@ -541,6 +552,9 @@ Open **Settings...** from the top bar. Changes apply immediately.
 
 Your settings file is `config.toml` in the app's configuration folder
 (`%APPDATA%\taggui-rs` on Windows, `~/.config/taggui-rs` on Linux).
+
+The folder gets a small hidden `.taggui-cache` file that speeds up reopening;
+it is safe to delete.
 
 ## 18. Keyboard shortcuts
 

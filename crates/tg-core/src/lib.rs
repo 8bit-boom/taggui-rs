@@ -3,6 +3,7 @@
 //! byte-parity-tested against the Python app's behavior via golden
 //! fixtures - see PORT_GUIDE.md at the repository root.
 
+pub mod dimcache;
 pub mod dupemove;
 pub mod dupes;
 pub mod export;
@@ -13,6 +14,7 @@ pub mod imageio;
 pub mod insertion;
 pub mod postprocess;
 pub mod prompt_vars;
+pub mod runmanifest;
 pub mod settings;
 pub mod sidecar;
 pub mod stats;
@@ -53,7 +55,22 @@ pub fn scan_directory(
         paths.push(path);
     }
     // Second pass: read the per-image metadata, in parallel for big folders.
-    let mut entries = load_entries(paths, tag_separator);
+    // Dimensions come from the folder's cache when the file is unchanged.
+    let mut cache = dimcache::DimCache::load(directory_path);
+    let loaded = load_entries(paths, tag_separator, &cache);
+    let mut entries = Vec::with_capacity(loaded.len());
+    for (entry, fresh) in loaded {
+        // Workers only report new readings; the cache is updated here, after
+        // the join, so no thread ever shares a mutable cache.
+        if let Some(fresh) = fresh {
+            if let Some(name) = entry.path.file_name().and_then(|name| name.to_str()) {
+                cache.insert(name, fresh.size, fresh.mtime, fresh.width, fresh.height);
+            }
+        }
+        entries.push(entry);
+    }
+    // A read-only folder cannot keep a cache; that is fine.
+    let _ = cache.save(directory_path);
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
 }
@@ -64,14 +81,27 @@ const PARALLEL_THRESHOLD: usize = 16;
 /// Upper bound on worker threads used to read image metadata.
 const MAX_WORKERS: usize = 8;
 
-/// Load one [`ImageEntry`] per path, preserving the order of `paths`.
+/// A dimension reading that is not in the cache yet: what the cache needs to
+/// remember it for the next scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FreshDimensions {
+    size: u64,
+    mtime: i64,
+    width: u32,
+    height: u32,
+}
+
+/// Load one [`ImageEntry`] per path, preserving the order of `paths`. Each
+/// entry comes with the dimensions read from the image header, if that was
+/// needed (not found in `cache`).
 /// Uses scoped std threads that pull work from a shared atomic index, so
 /// slow files do not leave one worker holding up the rest. A panicking
 /// worker propagates to the caller when joined.
 fn load_entries(
     paths: Vec<std::path::PathBuf>,
     tag_separator: &str,
-) -> Vec<image_entry::ImageEntry> {
+    cache: &dimcache::DimCache,
+) -> Vec<(image_entry::ImageEntry, Option<FreshDimensions>)> {
     let available = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1);
@@ -79,66 +109,105 @@ fn load_entries(
     if paths.len() < PARALLEL_THRESHOLD || workers <= 1 {
         return paths
             .into_iter()
-            .map(|path| load_entry(path, tag_separator))
+            .map(|path| load_entry(path, tag_separator, cache))
             .collect();
     }
 
     let next_index = std::sync::atomic::AtomicUsize::new(0);
     let paths = &paths;
     let next_index = &next_index;
-    let mut indexed: Vec<(usize, image_entry::ImageEntry)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(move || {
-                    let mut local = Vec::new();
-                    loop {
-                        let index = next_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(path) = paths.get(index) else {
-                            break;
-                        };
-                        local.push((index, load_entry(path.clone(), tag_separator)));
-                    }
-                    local
+    let mut indexed: Vec<(usize, (image_entry::ImageEntry, Option<FreshDimensions>))> =
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(move || {
+                        let mut local = Vec::new();
+                        loop {
+                            let index =
+                                next_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(path) = paths.get(index) else {
+                                break;
+                            };
+                            local.push((index, load_entry(path.clone(), tag_separator, cache)));
+                        }
+                        local
+                    })
                 })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|handle| {
-                handle
-                    .join()
-                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
-            })
-            .collect()
-    });
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+                })
+                .collect()
+        });
     indexed.sort_by_key(|(index, _)| *index);
     indexed.into_iter().map(|(_, entry)| entry).collect()
 }
 
-/// Read the metadata for a single image: dimensions, file size, and the
-/// sidecar caption file's existence and tags.
-fn load_entry(path: std::path::PathBuf, tag_separator: &str) -> image_entry::ImageEntry {
-    // Read the image header for dimensions (the `image` crate only parses
-    // the header here, it does not decode pixel data).
-    let dimensions = image::ImageReader::open(&path)
-        .and_then(|reader| reader.with_guessed_format())
-        .ok()
-        .and_then(|reader| reader.into_dimensions().ok());
-    let file_size = std::fs::metadata(&path).ok().map(|meta| meta.len());
+/// Read the metadata for a single image: dimensions (from `cache` when the
+/// file's size and mtime still match, else from the image header), file
+/// size, and the sidecar caption file's existence and tags.
+fn load_entry(
+    path: std::path::PathBuf,
+    tag_separator: &str,
+    cache: &dimcache::DimCache,
+) -> (image_entry::ImageEntry, Option<FreshDimensions>) {
+    let metadata = std::fs::metadata(&path).ok();
+    let file_size = metadata.as_ref().map(|meta| meta.len());
+    let mtime = metadata.as_ref().and_then(modified_secs);
+    let cached = match (file_size, mtime, path.file_name().and_then(|n| n.to_str())) {
+        (Some(size), Some(mtime), Some(name)) => cache.get(name, size, mtime),
+        _ => None,
+    };
+    let mut fresh = None;
+    let dimensions = match cached {
+        Some(dimensions) => Some(dimensions),
+        None => {
+            // Read the image header for dimensions (the `image` crate only
+            // parses the header here, it does not decode pixel data).
+            let dimensions = image::ImageReader::open(&path)
+                .and_then(|reader| reader.with_guessed_format())
+                .ok()
+                .and_then(|reader| reader.into_dimensions().ok());
+            if let (Some((width, height)), Some(size), Some(mtime)) = (dimensions, file_size, mtime)
+            {
+                fresh = Some(FreshDimensions {
+                    size,
+                    mtime,
+                    width,
+                    height,
+                });
+            }
+            dimensions
+        }
+    };
     let has_caption_file = sidecar::has_caption_file(&path);
     let tags = if has_caption_file {
         sidecar::read_tags(&path, tag_separator).unwrap_or_default()
     } else {
         Vec::new()
     };
-    image_entry::ImageEntry {
+    let entry = image_entry::ImageEntry {
         path,
         dimensions,
         tags,
         file_size,
         has_caption_file,
         thumbnail: None,
-    }
+    };
+    (entry, fresh)
+}
+
+/// Modification time as seconds since the Unix epoch (negative before it).
+fn modified_secs(metadata: &std::fs::Metadata) -> Option<i64> {
+    let modified = metadata.modified().ok()?;
+    Some(match modified.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => after.as_secs() as i64,
+        Err(before) => -(before.duration().as_secs() as i64),
+    })
 }
 
 #[cfg(test)]
@@ -268,5 +337,68 @@ mod tests {
         assert_eq!(entries[1].path.file_name().unwrap(), "b.png");
         assert!(!entries[1].has_caption_file);
         assert!(entries[1].tags.is_empty());
+    }
+
+    #[test]
+    fn scan_twice_gives_identical_entries_and_writes_cache() {
+        let scratch = ScratchDir::new("cache-twice");
+        let root = &scratch.0;
+        for index in 0..20 {
+            write_tiny_png(&root.join(format!("img_{index:02}.png")));
+        }
+        fs::write(root.join("img_00.txt"), "a, b").unwrap();
+
+        let first = scan_directory(root, "png", ", ").unwrap();
+        assert!(root.join(".taggui-cache").is_file());
+        let second = scan_directory(root, "png", ", ").unwrap();
+        assert_eq!(first.len(), 20);
+        assert_eq!(first.len(), second.len());
+        for (a, b) in first.iter().zip(&second) {
+            assert_eq!(a.path, b.path);
+            assert_eq!(a.dimensions, b.dimensions);
+            assert_eq!(a.file_size, b.file_size);
+            assert_eq!(a.tags, b.tags);
+            assert_eq!(a.has_caption_file, b.has_caption_file);
+        }
+        assert!(first.iter().all(|entry| entry.dimensions == Some((2, 3))));
+    }
+
+    #[test]
+    fn scan_uses_cached_dimensions_only_while_size_and_mtime_match() {
+        let scratch = ScratchDir::new("cache-hit");
+        let root = &scratch.0;
+        write_tiny_png(&root.join("a.png"));
+        scan_directory(root, "png", ", ").unwrap();
+
+        // Replace the cache with a value no header could produce. Matching
+        // size and mtime must serve it, proving the header was not re-read.
+        let path = root.join("a.png");
+        let meta = fs::metadata(&path).unwrap();
+        let mtime = modified_secs(&meta).unwrap();
+        let fake = format!(
+            "taggui-dimcache 1\na.png\t{}\t{}\t99\t98\n",
+            meta.len(),
+            mtime
+        );
+        fs::write(root.join(".taggui-cache"), fake).unwrap();
+        let entries = scan_directory(root, "png", ", ").unwrap();
+        assert_eq!(entries[0].dimensions, Some((99, 98)));
+
+        // A changed file size invalidates the entry and the real size wins.
+        image::RgbImage::new(5, 7).save(&path).unwrap();
+        let entries = scan_directory(root, "png", ", ").unwrap();
+        assert_eq!(entries[0].dimensions, Some((5, 7)));
+        let entries = scan_directory(root, "png", ", ").unwrap();
+        assert_eq!(entries[0].dimensions, Some((5, 7)));
+    }
+
+    #[test]
+    fn scan_tolerates_corrupt_cache_file() {
+        let scratch = ScratchDir::new("cache-corrupt");
+        let root = &scratch.0;
+        write_tiny_png(&root.join("a.png"));
+        fs::write(root.join(".taggui-cache"), "garbage\x00\n\tnot a row").unwrap();
+        let entries = scan_directory(root, "png", ", ").unwrap();
+        assert_eq!(entries[0].dimensions, Some((2, 3)));
     }
 }
