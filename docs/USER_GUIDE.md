@@ -552,6 +552,8 @@ Warnings that can be repaired have a button beside them: **Add inputs to
 prompt** (appends the captions or tags block for the ticked inputs), **Pick the
 tagger** (ticks the earlier tagger steps) and **Write to caption file** (stops
 keeping a step's output out of the file).
+**Fix all** (under the step list) applies every one-click fix in the chain at
+once, re-checking after each round. It only appears when a fix is available.
 
 **Prompt template picker.** The editor has the same prompt template library as
 the Auto-Captioner (target model, purpose, captioning model). Choose them and

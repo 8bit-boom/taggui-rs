@@ -507,6 +507,39 @@ impl Fix {
     }
 }
 
+/// Apply every available one-click fix, re-checking after each round because
+/// one repair can clear or change another. Returns how many fixes ran.
+pub fn fix_all(steps: &mut [CaptionSettings]) -> usize {
+    let mut applied = 0;
+    // Each round fixes at least one warning or stops; the cap is a guard.
+    for _ in 0..8 {
+        let mut changed = false;
+        for index in 0..steps.len() {
+            let fix = check_chain(steps)[index]
+                .iter()
+                .find_map(|hint| hint.fix.clone());
+            if let Some(fix) = fix {
+                apply_fix(steps, index, &fix);
+                applied += 1;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    applied
+}
+
+/// Number of warnings in the chain that have a one-click fix.
+pub fn fixable_count(steps: &[CaptionSettings]) -> usize {
+    check_chain(steps)
+        .iter()
+        .flatten()
+        .filter(|hint| hint.fix.is_some())
+        .count()
+}
+
 /// Apply `fix` to step `index` (0-based).
 pub fn apply_fix(steps: &mut [CaptionSettings], index: usize, fix: &Fix) {
     let number = index as u32 + 1;
@@ -1170,6 +1203,18 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                         }
                     }
                 });
+                let fixable = fixable_count(&app.chain.steps);
+                if fixable > 0
+                    && ui
+                        .add_enabled(!running, egui::Button::new(format!("Fix all ({fixable})")))
+                        .on_hover_text("Apply every one-click fix in the chain (see the warnings under each step).")
+                        .clicked()
+                {
+                    let applied = fix_all(&mut app.chain.steps);
+                    app.chain
+                        .console
+                        .push(format!("Fixed {applied} chain warning(s)."));
+                }
             });
 
             if let Some(index) = app
@@ -1593,6 +1638,28 @@ mod tests {
         assert!(leftover.is_empty(), "{leftover:?}");
         assert_eq!(steps[2].input_steps, vec![1, 2]);
         assert!(steps[3].prompt.contains("{tags}"));
+    }
+
+    #[test]
+    fn fix_all_repairs_the_whole_chain_in_one_go() {
+        let mut no_tagger = step("remote", "Use {tags}", "Insert after last tag");
+        no_tagger.input_steps = vec![2];
+        let mut unused = step("remote", "Describe it.", "Do not add to tags");
+        unused.input_steps = vec![1];
+        let mut steps = vec![
+            step("wd_tagger", "", "Do not add to tags"),
+            step("remote", "Describe.", "Do not add to tags"),
+            no_tagger,
+            unused,
+        ];
+        assert!(fixable_count(&steps) > 0);
+        assert!(fix_all(&mut steps) > 0);
+        assert_eq!(fixable_count(&steps), 0);
+        assert!(
+            chain_warnings(&steps).is_empty(),
+            "{:?}",
+            chain_warnings(&steps)
+        );
     }
 
     #[test]
