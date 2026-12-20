@@ -343,6 +343,8 @@ template** button:
    | Creature | non-human beings, described in full (body plan, surface, features) |
    | Detailed character | long-form character description (five to six paragraphs): overview and gender, head and face, body, clothing and gear layer by layer, pose, setting and lighting. Works for humans, anime and non-human characters |
    | Detailed creature | long-form creature description (five to seven paragraphs): body plan and scale, head, surface, limbs and tentacles, condition, pose, environment |
+   | Detailed person | long-form description of a real or photographic person: apparent gender and age group, face and head, body, clothing layer by layer, accessories and tattoos, pose and gaze, setting, lighting and camera; does not guess the name |
+   | Detailed anime character | long-form description of an anime or illustrated character: gender and age group, hair and eyes, non-human features (ears, tails, horns, wings) named by what they look like, outfit layers, pose, art style cues, background and lighting |
    | Detailed scene | an image with several people or creatures: the situation, each character in turn (with apparent gender), how they relate, the environment in layers, props and text, lighting and camera (five to six paragraphs) |
    | Cosmic horror | eldritch or cosmic-horror scenes: entity, setting, lighting and mood |
    | Style | content only, with no art-style words, so the style is learned implicitly |
