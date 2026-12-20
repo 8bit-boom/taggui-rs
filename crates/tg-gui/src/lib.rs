@@ -8,6 +8,7 @@ mod compare;
 mod convert;
 pub mod crashlog;
 mod extras;
+pub mod layout;
 pub mod logging;
 mod panels;
 pub mod presets;

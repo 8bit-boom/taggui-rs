@@ -1445,10 +1445,15 @@ impl eframe::App for TagGuiApp {
             let viewport = input.viewport();
             let maximized = viewport.maximized.unwrap_or(false);
             self.settings.window_maximized = maximized;
-            if !maximized && !viewport.minimized.unwrap_or(false) {
+            if !maximized
+                && !viewport.minimized.unwrap_or(false)
+                && !super::layout::window_size_overridden()
+            {
                 if let Some(rect) = viewport.inner_rect {
                     let size = rect.size();
-                    if size.x >= 600.0 && size.y >= 400.0 {
+                    if size.x >= crate::layout::MIN_WINDOW_SIZE[0]
+                        && size.y >= crate::layout::MIN_WINDOW_SIZE[1]
+                    {
                         self.settings.window_size = Some([size.x, size.y]);
                     }
                 }

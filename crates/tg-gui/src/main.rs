@@ -1,7 +1,7 @@
 //! taggui-rs entry point: loads settings and starts the eframe app.
 
 use tg_core::settings::{default_config_path, Settings};
-use tg_gui::{app, crashlog, logging, presets};
+use tg_gui::{app, crashlog, layout, logging, presets};
 
 fn main() -> Result<(), eframe::Error> {
     if let Some(code) = crashlog::supervise() {
@@ -23,11 +23,33 @@ fn main() -> Result<(), eframe::Error> {
     if let Some(warning) = &settings_warning {
         tracing::warn!("{warning}");
     }
-    let window_size = settings.window_size.unwrap_or([1400.0, 900.0]);
+    // `TAGGUI_WINDOW_SIZE=WxH` overrides the saved size (and is not saved back).
+    let override_size = std::env::var("TAGGUI_WINDOW_SIZE").ok().and_then(|text| {
+        match layout::parse_window_size(&text) {
+            Some(size) => Some(size),
+            None => {
+                tracing::warn!(value = %text, "ignoring invalid TAGGUI_WINDOW_SIZE");
+                None
+            }
+        }
+    });
+    let window_size = match override_size {
+        Some(size) => {
+            layout::set_window_size_overridden();
+            let size = layout::clamp_window_size(size);
+            tracing::info!(
+                ?size,
+                "using TAGGUI_WINDOW_SIZE override for the window size"
+            );
+            size
+        }
+        None => layout::clamp_window_size(settings.window_size.unwrap_or([1400.0, 900.0])),
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("TagGUI-rs")
             .with_inner_size(window_size)
+            .with_min_inner_size(layout::MIN_WINDOW_SIZE)
             .with_maximized(settings.window_maximized),
         ..Default::default()
     };
