@@ -160,22 +160,82 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
                     ui.weak("Compact layout: panels share space; tabs switch between them");
                     ui.separator();
                 }
-                ui.checkbox(&mut app.show_presets, "Tag presets");
-                let tags = ui.checkbox(&mut app.show_tags, "Tag editor");
+                // Labels note panels that are switched on but hidden by the
+                // responsive layout. Tiny mode reaches every panel via tabs.
+                let plan = app.panel_plan;
+                let tiny = app.layout_mode == crate::layout::LayoutMode::Tiny;
+                let note = |visible: bool, on: bool| {
+                    if tiny {
+                        ""
+                    } else {
+                        crate::layout::hidden_note(visible, on)
+                    }
+                };
+                let presets_note = note(plan.presets, app.show_presets);
+                ui.checkbox(&mut app.show_presets, format!("Tag presets{presets_note}"));
+                let tags_note = note(plan.tags_panel || plan.tabbed_right, app.show_tags);
+                let tags = ui.checkbox(&mut app.show_tags, format!("Tag editor{tags_note}"));
                 if tags.changed() && app.show_tags {
                     focus_side_tab(app, SideTab::Tags);
                 }
-                let captioner = ui.checkbox(&mut app.show_captioner, "Auto-captioner");
+                let captioner_note = note(
+                    plan.captioner_panel || plan.tabbed_right,
+                    app.show_captioner,
+                );
+                let captioner = ui.checkbox(
+                    &mut app.show_captioner,
+                    format!("Auto-captioner{captioner_note}"),
+                );
                 if captioner.changed() && app.show_captioner {
                     focus_side_tab(app, SideTab::Caption);
                 }
-                ui.checkbox(&mut app.show_dataset, "Dataset statistics");
+                let dataset_note = note(plan.extras, app.show_dataset);
+                ui.checkbox(
+                    &mut app.show_dataset,
+                    format!("Dataset statistics{dataset_note}"),
+                );
                 ui.separator();
                 if ui.button("Show all panels").clicked() {
                     app.show_presets = true;
                     app.show_tags = true;
                     app.show_captioner = true;
                     app.show_dataset = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui
+                    .button("Reset layout")
+                    .on_hover_text(
+                        "Show all panels again, and forget the remembered panel sizes and window positions.",
+                    )
+                    .clicked()
+                {
+                    app.show_presets = true;
+                    app.show_tags = true;
+                    app.show_captioner = true;
+                    app.show_dataset = true;
+                    ui.ctx().memory_mut(|memory| memory.reset_areas());
+                    // Forget the remembered size of each resizable panel, by
+                    // its id. Other stored data is left alone.
+                    const RESIZABLE_PANELS: [&str; 7] = [
+                        "tag_presets",
+                        "image_list",
+                        "tag_editor",
+                        "auto_captioner",
+                        "right_tabs",
+                        "extras",
+                        "log",
+                    ];
+                    ui.ctx().data_mut(|data| {
+                        for name in RESIZABLE_PANELS {
+                            data.remove::<egui::containers::panel::PanelState>(egui::Id::new(
+                                name,
+                            ));
+                        }
+                    });
+                    app.side_tab = SideTab::default();
+                    app.tiny_tab = TinyTab::default();
+                    app.log("Layout reset.");
                     ui.close();
                 }
             });

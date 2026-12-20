@@ -11,9 +11,13 @@ pub fn viewer_body(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     let ctx = &ctx;
     {
         let Some(selected) = app.selected else {
-            ui.centered_and_justified(|ui| {
-                ui.label("Open a folder to start");
-            });
+            if app.images.is_empty() {
+                empty_state(ui, app);
+            } else {
+                ui.centered_and_justified(|ui| {
+                    ui.label("Select an image");
+                });
+            }
             return;
         };
         let available = ui.available_size();
@@ -117,6 +121,54 @@ pub fn viewer_body(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             Color32::from_black_alpha(150),
         );
         painter.galley(pos, galley, Color32::WHITE);
+    }
+}
+
+/// Shown when no folder is open: how to open one, and up to five recent ones.
+fn empty_state(ui: &mut egui::Ui, app: &mut TagGuiApp) {
+    let recent: Vec<String> = app
+        .settings
+        .recent_folders
+        .iter()
+        .take(5)
+        .cloned()
+        .collect();
+    let mut pick = false;
+    let mut open: Option<std::path::PathBuf> = None;
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.25).max(0.0));
+        ui.heading("Open a folder to start");
+        ui.add_space(6.0);
+        if ui
+            .button("Open Folder...")
+            .on_hover_text("Open a folder of images (you can also drop a folder onto the window).")
+            .clicked()
+        {
+            pick = true;
+        }
+        ui.add_space(6.0);
+        ui.label("You can also drop a folder onto this window.");
+        if !recent.is_empty() {
+            ui.add_space(12.0);
+            ui.label("Recent folders");
+            for folder in &recent {
+                let name = std::path::Path::new(folder)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| folder.clone());
+                if ui.button(name).on_hover_text(folder).clicked() {
+                    open = Some(std::path::PathBuf::from(folder));
+                }
+            }
+        }
+    });
+    if pick {
+        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+            app.open_folder(folder);
+        }
+    }
+    if let Some(folder) = open {
+        app.open_folder(folder);
     }
 }
 

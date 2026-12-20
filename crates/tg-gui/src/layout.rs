@@ -600,6 +600,16 @@ pub fn plan_panels(
     }
 }
 
+/// The note added to a View menu label whose panel is switched on but hidden
+/// by the responsive layout at this window size; empty otherwise.
+pub fn hidden_note(plan_visible: bool, toggled_on: bool) -> &'static str {
+    if toggled_on && !plan_visible {
+        " (hidden at this window size)"
+    } else {
+        ""
+    }
+}
+
 /// The sum of the minimum widths of the side panels a plan shows.
 pub fn plan_side_min_total(plan: &PanelPlan) -> f32 {
     let base = visible_side_min_total(plan.presets, plan.tags_panel, plan.captioner_panel);
@@ -736,6 +746,14 @@ mod layout_mode_tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn hidden_note_only_when_on_but_not_shown() {
+        assert_eq!(hidden_note(true, true), "");
+        assert_eq!(hidden_note(false, false), "");
+        assert_eq!(hidden_note(true, false), "");
+        assert_eq!(hidden_note(false, true), " (hidden at this window size)");
     }
 
     #[test]

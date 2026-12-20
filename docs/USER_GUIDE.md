@@ -89,6 +89,35 @@ and resize by dragging their edges. The layout is remembered between sessions;
 Hover over almost any label or button for a tooltip. The Console has **Clear**
 and **Copy** buttons; copy its contents when reporting a problem.
 
+### Small windows and scaling
+
+The window has three layouts, chosen by its width:
+
+* **Wide** (1200 points or more): every panel is shown side by side.
+* **Compact** (700 to 1199 points): the tag presets panel is hidden, and the
+  Tags and Auto-Captioner panels share one right-hand panel with two tabs.
+* **Tiny** (under 700 points): a strip of four tabs (Viewer, Images, Tags,
+  Caption) sits on top, and one page fills the window at a time.
+
+The window cannot be made smaller than 560 x 400 points. Below 1250 points
+wide, the top bar's tool buttons (Convert Images, Open logs, Health, Duplicates,
+Review, Compare Prompts) move into one **Tools** menu.
+
+The **View** menu shows or hides panels. A panel that is switched on but hidden
+by the window's size is marked "(hidden at this window size)". **Show all
+panels** switches every panel on again. **Reset layout** does the same, and also
+forgets the remembered panel sizes and window positions.
+
+The UI scale is set in **Settings**. In Auto mode it follows the monitor's
+height. In Manual mode you choose the percentage. The scale is capped (soft cap) so
+that a window still shows about 640 points of width, which keeps small windows usable.
+Use **Ctrl+=** and **Ctrl+-** to change the scale and **Ctrl+0** to go back to
+Auto.
+
+To test a window size, start the app with the variable `TAGGUI_WINDOW_SIZE`
+set to `WxH`, for example `TAGGUI_WINDOW_SIZE=800x600`. The size is not saved
+to your settings.
+
 ## 4. Browsing and selecting images
 
 * **List / Grid**: the switch in the top bar. The grid is useful for scanning

@@ -108,3 +108,4 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Performance | Parallel folder scan, per-folder image-dimension cache (`.taggui-cache`, keyed by size and mtime, safe to delete), virtualised image list, capped on-demand thumbnail cache, persistent decode workers |
 | Viewer / accessibility | Zoom about cursor, fit/100% keys, status overlay, high-contrast setting, selection not colour-only |
 | Prompt templates | 17 purposes (Basic and Detailed groups) x 6 target models x captioner suffixes |
+| Responsive layout | Wide, Compact and Tiny layouts by window width; 560x400 minimum; Tools menu below 1250 points; View menu with Reset layout and hidden-panel notes; empty state with recent folders; auto/manual UI scale with a soft cap; `TAGGUI_WINDOW_SIZE` for testing |
