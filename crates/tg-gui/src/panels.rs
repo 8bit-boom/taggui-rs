@@ -79,6 +79,13 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
                 app.dupes_open = true;
             }
             if ui
+                .button("Review...")
+                .on_hover_text("Step through the images one by one, approving or flagging their captions. Changes nothing.")
+                .clicked()
+            {
+                app.review_open = true;
+            }
+            if ui
                 .button("Compare Prompts...")
                 .on_hover_text("Caption the same images with two prompts and compare the results.")
                 .clicked()
@@ -1279,6 +1286,164 @@ pub fn health_window(ctx: &egui::Context, app: &mut TagGuiApp) {
         if index < app.images.len() {
             app.select(index);
         }
+    }
+}
+
+/// Caption review window: step through the visible images, approve or flag
+/// each caption, and retry the flagged ones. Only the main tag editor
+/// changes tags; this window shows the selected caption read-only.
+pub fn review_window(ctx: &egui::Context, app: &mut TagGuiApp) {
+    if !app.review_open {
+        return;
+    }
+    let mut is_open = app.review_open;
+    let separator = app.settings.effective_tag_separator();
+    let reviewed_visible = app
+        .visible_indices
+        .iter()
+        .filter(|index| app.reviewed.contains(index))
+        .count();
+    let visible_count = app.visible_indices.len();
+    let flagged_count = app.flagged.len();
+    let mut approve = false;
+    let mut flag = false;
+    let mut next_unreviewed = false;
+    let mut step: Option<isize> = None;
+    let mut select: Option<usize> = None;
+    let mut retry = false;
+    let mut clear_flags = false;
+    egui::Window::new("Review captions")
+        .id(egui::Id::new("review_captions"))
+        .default_width(460.0)
+        .open(&mut is_open)
+        .show(ctx, |ui| {
+            ui.label(format!(
+                "Reviewed {reviewed_visible} / {visible_count} visible, {flagged_count} flagged"
+            ));
+            ui.separator();
+            match app
+                .selected
+                .and_then(|index| app.images.get(index).map(|image| (index, image)))
+            {
+                Some((index, image)) => {
+                    let name = image
+                        .path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| String::from("?"));
+                    let status = if app.reviewed.contains(&index) {
+                        "Approved"
+                    } else if app.flagged.contains(&index) {
+                        "Flagged"
+                    } else {
+                        "Not reviewed"
+                    };
+                    ui.strong(name);
+                    ui.label(format!("Status: {status}"));
+                    let caption = image.tags.join(&separator);
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(caption).wrap());
+                        });
+                }
+                None => {
+                    ui.label("No image selected.");
+                }
+            }
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Previous").clicked() {
+                    step = Some(-1);
+                }
+                if ui.button("Next").clicked() {
+                    step = Some(1);
+                }
+                let has_selection = app.selected.is_some();
+                if ui
+                    .add_enabled(has_selection, egui::Button::new("Approve"))
+                    .on_hover_text("Mark reviewed and go to the next undecided image.")
+                    .clicked()
+                {
+                    approve = true;
+                }
+                if ui
+                    .add_enabled(has_selection, egui::Button::new("Flag"))
+                    .on_hover_text("Flag for a retry and go to the next undecided image.")
+                    .clicked()
+                {
+                    flag = true;
+                }
+                if ui
+                    .button("Next unreviewed")
+                    .on_hover_text("Jump to the next image that is neither approved nor flagged.")
+                    .clicked()
+                {
+                    next_unreviewed = true;
+                }
+            });
+            ui.separator();
+            egui::CollapsingHeader::new(format!("Flagged ({flagged_count})"))
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let retry_button = ui.add_enabled(
+                            !app.caption_running && flagged_count > 0,
+                            egui::Button::new("Retry flagged"),
+                        );
+                        retry = retry_button.clicked();
+                        let clear_button =
+                            ui.add_enabled(flagged_count > 0, egui::Button::new("Clear flags"));
+                        clear_flags = clear_button.clicked();
+                    });
+                    let mut flagged: Vec<usize> = app.flagged.iter().copied().collect();
+                    flagged.sort_unstable();
+                    egui::ScrollArea::vertical()
+                        .max_height(160.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for index in flagged {
+                                let name = app
+                                    .images
+                                    .get(index)
+                                    .and_then(|image| image.path.file_name())
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| String::from("?"));
+                                if ui
+                                    .selectable_label(app.selected == Some(index), name)
+                                    .clicked()
+                                {
+                                    select = Some(index);
+                                }
+                            }
+                        });
+                });
+        });
+    app.review_open = is_open;
+    if let Some(offset) = step {
+        app.move_selection(offset);
+    }
+    if approve {
+        app.review_approve();
+    }
+    if flag {
+        app.review_flag();
+    }
+    if next_unreviewed {
+        app.review_next_unreviewed();
+    }
+    if let Some(index) = select {
+        app.select(index);
+    }
+    if clear_flags {
+        app.flagged.clear();
+    }
+    if retry {
+        let mut indices: Vec<usize> = app.flagged.iter().copied().collect();
+        indices.sort_unstable();
+        app.retry_targets = Some(indices);
+        app.start_captioning();
     }
 }
 

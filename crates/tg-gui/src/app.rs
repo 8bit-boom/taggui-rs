@@ -2,7 +2,7 @@
 //! dock layout: image list (left), image viewer (center), tag editor
 //! (right), Auto-Captioner settings (right, below).
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -247,6 +247,12 @@ pub struct TagGuiApp {
     pub dupes_max_distance: u32,
     pub dupes_job: Option<DupeJob>,
     pub dupes_groups: Vec<Vec<usize>>,
+    /// Caption review window: open flag, and the image indices the reviewer
+    /// approved or flagged (cleared when a folder is opened or reloaded,
+    /// since they index into `images`).
+    pub review_open: bool,
+    pub reviewed: HashSet<usize>,
+    pub flagged: HashSet<usize>,
     /// Convert Images dialog state.
     pub convert: crate::convert::ConvertState,
     /// Model Chains dialog state.
@@ -384,6 +390,9 @@ impl TagGuiApp {
             dupes_max_distance: 4,
             dupes_job: None,
             dupes_groups: Vec::new(),
+            review_open: false,
+            reviewed: HashSet::new(),
+            flagged: HashSet::new(),
             chain: crate::chains::ChainState::default(),
             ai_compare: crate::ai_compare::AiCompareState::default(),
             caption_confirm_runs_chain: false,
@@ -477,6 +486,7 @@ impl TagGuiApp {
                 // Health results hold indices into `images`: stale now.
                 self.health_issues.clear();
                 self.clear_dupe_results();
+                self.clear_review_results();
                 self.viewer_image = None;
                 self.selected = None;
                 self.multi_selected.clear();
@@ -528,6 +538,7 @@ impl TagGuiApp {
                 // Health results hold indices into `images`: stale now.
                 self.health_issues.clear();
                 self.clear_dupe_results();
+                self.clear_review_results();
                 self.viewer_image = None;
                 self.selected = None;
                 self.multi_selected.clear();
@@ -656,6 +667,62 @@ impl TagGuiApp {
             job.cancel.store(true, Ordering::Relaxed);
         }
         self.dupes_groups.clear();
+    }
+
+    /// Forget the caption review verdicts: they hold indices into `images`.
+    pub fn clear_review_results(&mut self) {
+        self.reviewed.clear();
+        self.flagged.clear();
+    }
+
+    /// Review "Approve": mark the selected image reviewed (dropping any
+    /// flag), then move on to the next visible image not yet decided.
+    pub fn review_approve(&mut self) {
+        let Some(current) = self.selected else {
+            return;
+        };
+        self.flagged.remove(&current);
+        self.reviewed.insert(current);
+        self.review_advance(current);
+    }
+
+    /// Review "Flag": mark the selected image flagged (dropping any
+    /// approval), then move on to the next visible image not yet decided.
+    pub fn review_flag(&mut self) {
+        let Some(current) = self.selected else {
+            return;
+        };
+        self.reviewed.remove(&current);
+        self.flagged.insert(current);
+        self.review_advance(current);
+    }
+
+    /// Select the next undecided visible image after `from`, or log that
+    /// the review is finished.
+    fn review_advance(&mut self, from: usize) {
+        match next_unreviewed(
+            &self.visible_indices,
+            Some(from),
+            &self.reviewed,
+            &self.flagged,
+        ) {
+            Some(next) => self.select(next),
+            None => self.log("Review complete."),
+        }
+    }
+
+    /// "Next unreviewed" button: jump to the next undecided visible image
+    /// after the selection, wrapping around.
+    pub fn review_next_unreviewed(&mut self) {
+        match next_unreviewed(
+            &self.visible_indices,
+            self.selected,
+            &self.reviewed,
+            &self.flagged,
+        ) {
+            Some(next) => self.select(next),
+            None => self.log("No unreviewed images left."),
+        }
     }
 
     pub fn select(&mut self, index: usize) {
@@ -1614,6 +1681,40 @@ fn take_repo_files() -> Vec<(String, Vec<String>)> {
     taken
 }
 
+/// The next visible image after `current` (wrapping around) that is
+/// neither approved nor flagged. With no `current`, the search starts at the
+/// first visible image; a `current` that is not visible starts at the first
+/// visible image with a larger index. Returns `None` when nothing is left.
+pub fn next_unreviewed(
+    visible: &[usize],
+    current: Option<usize>,
+    reviewed: &HashSet<usize>,
+    flagged: &HashSet<usize>,
+) -> Option<usize> {
+    let n = visible.len();
+    if n == 0 {
+        return None;
+    }
+    // (first position to try, number of positions to try)
+    let (start, count) = match current {
+        None => (0, n),
+        Some(current) => match visible.iter().position(|&index| index == current) {
+            // Visible: every other position, ending just before `current`.
+            Some(position) => (position + 1, n - 1),
+            None => (
+                visible
+                    .iter()
+                    .position(|&index| index > current)
+                    .unwrap_or(n),
+                n,
+            ),
+        },
+    };
+    (0..count)
+        .map(|offset| visible[(start + offset) % n])
+        .find(|index| !reviewed.contains(index) && !flagged.contains(index))
+}
+
 impl eframe::App for TagGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         super::settings_dialog::apply_appearance(ctx, self);
@@ -1691,6 +1792,7 @@ impl eframe::App for TagGuiApp {
         super::compare::window(ctx, self);
         super::panels::health_window(ctx, self);
         super::panels::dupes_window(ctx, self);
+        super::panels::review_window(ctx, self);
         super::chains::window(ctx, self);
         super::ai_compare::window(ctx, self);
         super::settings_dialog::settings_window(ctx, self);
@@ -1852,6 +1954,106 @@ mod selection_tests {
         app.retry_targets = Some(vec![2, 0]);
         assert_eq!(app.caption_targets(), vec![2, 0]);
         assert_eq!(app.caption_run_target_count(), 2);
+    }
+
+    #[test]
+    fn next_unreviewed_finds_next_undecided_visible_image() {
+        let visible = [0, 1, 2, 3];
+        let reviewed: HashSet<usize> = [2].into_iter().collect();
+        let flagged = HashSet::new();
+        assert_eq!(
+            next_unreviewed(&visible, Some(0), &reviewed, &flagged),
+            Some(1)
+        );
+        assert_eq!(
+            next_unreviewed(&visible, Some(1), &reviewed, &flagged),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn next_unreviewed_wraps_and_skips_flagged() {
+        let visible = [0, 1, 2, 3];
+        let reviewed: HashSet<usize> = [0].into_iter().collect();
+        let flagged: HashSet<usize> = [1].into_iter().collect();
+        assert_eq!(
+            next_unreviewed(&visible, Some(3), &reviewed, &flagged),
+            Some(2)
+        );
+        assert_eq!(
+            next_unreviewed(&visible, Some(2), &HashSet::new(), &flagged),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn next_unreviewed_returns_none_when_nothing_is_left() {
+        let visible = [4, 5];
+        let reviewed: HashSet<usize> = [4].into_iter().collect();
+        let flagged: HashSet<usize> = [5].into_iter().collect();
+        assert_eq!(
+            next_unreviewed(&visible, Some(4), &reviewed, &flagged),
+            None
+        );
+        assert_eq!(
+            next_unreviewed(&[], None, &HashSet::new(), &HashSet::new()),
+            None
+        );
+    }
+
+    #[test]
+    fn next_unreviewed_with_current_not_visible_uses_next_larger_index() {
+        let visible = [3, 5, 7];
+        let empty = HashSet::new();
+        assert_eq!(next_unreviewed(&visible, Some(4), &empty, &empty), Some(5));
+        // Past the last visible index: wrap to the start.
+        assert_eq!(next_unreviewed(&visible, Some(9), &empty, &empty), Some(3));
+        assert_eq!(next_unreviewed(&visible, None, &empty, &empty), Some(3));
+    }
+
+    #[test]
+    fn review_approve_and_flag_update_sets_and_advance() {
+        let mut app = app_with(4);
+        app.selected = Some(0);
+        app.review_approve();
+        assert!(app.reviewed.contains(&0));
+        assert_eq!(app.selected, Some(1));
+
+        app.review_flag();
+        assert!(app.flagged.contains(&1));
+        assert!(!app.reviewed.contains(&1));
+        assert_eq!(app.selected, Some(2));
+
+        // Flagging an approved image drops its approval; approving drops a flag.
+        app.reviewed.insert(2);
+        app.selected = Some(2);
+        app.review_flag();
+        assert!(app.flagged.contains(&2));
+        assert!(!app.reviewed.contains(&2));
+        app.selected = Some(1);
+        app.review_approve();
+        assert!(app.reviewed.contains(&1));
+        assert!(!app.flagged.contains(&1));
+    }
+
+    #[test]
+    fn review_without_selection_changes_nothing() {
+        let mut app = app_with(2);
+        app.review_approve();
+        app.review_flag();
+        assert!(app.reviewed.is_empty());
+        assert!(app.flagged.is_empty());
+        assert_eq!(app.selected, None);
+    }
+
+    #[test]
+    fn clear_review_results_empties_both_sets() {
+        let mut app = app_with(3);
+        app.reviewed.insert(0);
+        app.flagged.insert(1);
+        app.clear_review_results();
+        assert!(app.reviewed.is_empty());
+        assert!(app.flagged.is_empty());
     }
 
     #[test]
