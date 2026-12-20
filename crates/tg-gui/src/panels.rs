@@ -503,6 +503,7 @@ fn remote_api_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
         generation_grid(ui, app);
     });
     sampling_section(ui, app);
+    output_cleanup_section(ui, app);
 }
 
 /// Collapsible advanced generation parameters.
@@ -511,6 +512,61 @@ fn sampling_section(ui: &mut egui::Ui, app: &mut TagGuiApp) {
         .default_open(false)
         .show(ui, |ui| {
             egui::Grid::new("sampling_settings").show(ui, |ui| sampling_grid(ui, app));
+        });
+}
+
+/// Collapsible cleanup of the model's reply before it is saved as a caption
+/// (language-model backends only; the WD tagger never shows it).
+fn output_cleanup_section(ui: &mut egui::Ui, app: &mut TagGuiApp) {
+    egui::CollapsingHeader::new("Output cleanup")
+        .default_open(false)
+        .show(ui, |ui| {
+            egui::Grid::new("output_cleanup_settings").show(ui, |ui| {
+                hint_label(
+                    ui,
+                    "Markdown",
+                    "Models often wrap captions in markdown. Removes **bold**, __underline__, # headings, - and * bullets and ``` fences; the words are kept.",
+                );
+                ui.checkbox(&mut app.strip_markdown, "Strip markdown (bold, headings, bullets)");
+                ui.end_row();
+                hint_label(
+                    ui,
+                    "Preamble",
+                    "Drops a chatty first line such as \"Here is the caption:\" when a caption follows it.",
+                );
+                ui.checkbox(&mut app.strip_preamble, "Strip 'Here is the caption:' preambles");
+                ui.end_row();
+                hint_label(
+                    ui,
+                    "Whitespace",
+                    "Removes trailing spaces, squeezes repeated spaces and extra blank lines, and trims the caption's ends.",
+                );
+                ui.checkbox(&mut app.collapse_whitespace, "Tidy whitespace");
+                ui.end_row();
+                hint_label(
+                    ui,
+                    "Trigger word",
+                    "A word every caption should start or end with, such as a LoRA trigger word. Added only if the caption does not already have it. Empty captions get no trigger word.",
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.trigger_word)
+                        .hint_text("optional, e.g. a LoRA trigger"),
+                );
+                ui.end_row();
+                hint_label(
+                    ui,
+                    "Trigger position",
+                    "Where the trigger word goes. Needs a trigger word.",
+                );
+                let has_trigger = !app.trigger_word.trim().is_empty();
+                ui.add_enabled_ui(has_trigger, |ui| {
+                    ui.checkbox(
+                        &mut app.trigger_prepend,
+                        "Put trigger word first (otherwise last)",
+                    );
+                });
+                ui.end_row();
+            });
         });
 }
 
@@ -853,6 +909,7 @@ fn local_gguf_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
         generation_grid(ui, app);
     });
     sampling_section(ui, app);
+    output_cleanup_section(ui, app);
     ui.small("0 GPU layers = CPU-only; higher values offload more to the         GPU (needs a CUDA/Vulkan build of the binary). Local captioning         runs one image at a time.");
 }
 

@@ -139,6 +139,13 @@ pub struct CaptionSettings {
     pub wd_min_probability: f32,
     pub wd_max_tags: usize,
     pub wd_tags_to_exclude: String,
+    /// Output cleanup applied to every caption from a language model (not
+    /// to WD tagger tags): see `postprocess::PostProcess`.
+    pub strip_markdown: bool,
+    pub strip_preamble: bool,
+    pub collapse_whitespace: bool,
+    pub trigger_word: String,
+    pub trigger_prepend: bool,
 }
 
 impl Default for CaptionSettings {
@@ -172,6 +179,11 @@ impl Default for CaptionSettings {
             wd_min_probability: 0.35,
             wd_max_tags: 30,
             wd_tags_to_exclude: String::new(),
+            strip_markdown: true,
+            strip_preamble: true,
+            collapse_whitespace: true,
+            trigger_word: String::new(),
+            trigger_prepend: true,
         }
     }
 }
@@ -334,6 +346,26 @@ mod tests {
         Settings::default().save(&path).unwrap();
         let loaded = Settings::load(&path).unwrap();
         assert_eq!(loaded, Settings::default());
+    }
+
+    #[test]
+    fn old_caption_settings_load_output_cleanup_defaults() {
+        let old = "backend = \"local\"\nprompt = \"Describe.\"\n";
+        let loaded: CaptionSettings = toml::from_str(old).unwrap();
+        assert_eq!(loaded.backend, "local");
+        assert!(loaded.strip_markdown);
+        assert!(loaded.strip_preamble);
+        assert!(loaded.collapse_whitespace);
+        assert!(loaded.trigger_word.is_empty());
+        assert!(loaded.trigger_prepend);
+        assert_eq!(
+            loaded,
+            CaptionSettings {
+                backend: "local".into(),
+                prompt: "Describe.".into(),
+                ..CaptionSettings::default()
+            }
+        );
     }
 
     #[test]

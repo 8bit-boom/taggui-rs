@@ -8,6 +8,7 @@ pub mod filter;
 pub mod image_entry;
 pub mod imageio;
 pub mod insertion;
+pub mod postprocess;
 pub mod prompt_vars;
 pub mod settings;
 pub mod sidecar;

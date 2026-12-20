@@ -424,6 +424,11 @@ pub fn capture_caption_settings(app: &crate::app::TagGuiApp) -> CaptionSettings 
         wd_min_probability: app.wd_min_probability,
         wd_max_tags: app.wd_max_tags,
         wd_tags_to_exclude: app.wd_tags_to_exclude.clone(),
+        strip_markdown: app.strip_markdown,
+        strip_preamble: app.strip_preamble,
+        collapse_whitespace: app.collapse_whitespace,
+        trigger_word: app.trigger_word.clone(),
+        trigger_prepend: app.trigger_prepend,
     }
 }
 
@@ -589,6 +594,11 @@ pub fn apply_caption_settings(app: &mut crate::app::TagGuiApp, saved: &CaptionSe
     app.wd_min_probability = saved.wd_min_probability;
     app.wd_max_tags = saved.wd_max_tags;
     app.wd_tags_to_exclude = saved.wd_tags_to_exclude.clone();
+    app.strip_markdown = saved.strip_markdown;
+    app.strip_preamble = saved.strip_preamble;
+    app.collapse_whitespace = saved.collapse_whitespace;
+    app.trigger_word = saved.trigger_word.clone();
+    app.trigger_prepend = saved.trigger_prepend;
     // The form now refers to this model on purpose (a profile, a chain step,
     // a backend switch): not a change that should swap in other settings.
     app.model_key = model_key(app).unwrap_or_default();
@@ -673,6 +683,26 @@ mod model_memory_tests {
         assert_eq!(app.caption_prompt, "prompt for B");
         assert_eq!(app.image_max_tokens, 4096);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn output_cleanup_settings_round_trip() {
+        let mut app = TagGuiApp::new(Settings::default());
+        app.strip_markdown = false;
+        app.strip_preamble = false;
+        app.collapse_whitespace = false;
+        app.trigger_word = "ohwx".into();
+        app.trigger_prepend = false;
+        let snapshot = capture_caption_settings(&app);
+        assert!(!snapshot.strip_markdown);
+        assert_eq!(snapshot.trigger_word, "ohwx");
+        let mut fresh = TagGuiApp::new(Settings::default());
+        apply_caption_settings(&mut fresh, &snapshot);
+        assert!(!fresh.strip_markdown);
+        assert!(!fresh.strip_preamble);
+        assert!(!fresh.collapse_whitespace);
+        assert_eq!(fresh.trigger_word, "ohwx");
+        assert!(!fresh.trigger_prepend);
     }
 
     #[test]

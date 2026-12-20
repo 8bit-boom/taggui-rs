@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 use tg_caption::client::{caption_image_with_retry, EndpointConfig, GenerationParams};
 use tg_caption::local::{self, LocalModelConfig};
 use tg_caption::wd_tagger::WdTaggerSettings;
+use tg_core::postprocess::PostProcess;
 use tg_core::settings::CaptionSettings;
 
 use crate::app::CaptionResult;
@@ -49,22 +50,37 @@ fn image_prompt(template: &str, path: &Path, separator: &str) -> String {
 
 /// Post-process a model reply. When reasoning is being kept, split it off,
 /// save it next to the image as `<name>.think.txt`, and return only the
-/// answer (`tidy` also applies the local engine's caption cleanup).
-fn finish_caption(image: &Path, raw: String, keep_thinking: bool, tidy: bool) -> String {
-    if !keep_thinking {
-        return raw;
-    }
-    let (reasoning, answer) = tg_caption::client::split_reasoning(&raw);
-    if let Some(reasoning) = reasoning {
-        let path = image.with_extension("think.txt");
-        if let Err(error) = std::fs::write(&path, format!("{reasoning}\n")) {
-            tracing::warn!(path = %path.display(), %error, "could not save the reasoning file");
+/// answer (`tidy` also applies the local engine's caption cleanup). The
+/// Output cleanup settings then run on the answer; an answer that cleans up
+/// to nothing is a failure for this image.
+fn finish_caption(
+    image: &Path,
+    raw: String,
+    keep_thinking: bool,
+    tidy: bool,
+    post: &PostProcess,
+) -> Result<String, String> {
+    let answer = if keep_thinking {
+        let (reasoning, answer) = tg_caption::client::split_reasoning(&raw);
+        if let Some(reasoning) = reasoning {
+            let path = image.with_extension("think.txt");
+            if let Err(error) = std::fs::write(&path, format!("{reasoning}\n")) {
+                tracing::warn!(path = %path.display(), %error, "could not save the reasoning file");
+            }
         }
-    }
-    if tidy {
-        local::tidy_caption(&answer)
+        if tidy {
+            local::tidy_caption(&answer)
+        } else {
+            answer
+        }
     } else {
-        answer
+        raw
+    };
+    let caption = post.apply(&answer);
+    if caption.is_empty() {
+        Err(String::from("empty caption after cleanup"))
+    } else {
+        Ok(caption)
     }
 }
 
@@ -74,6 +90,14 @@ pub fn spawn_caption_run(
     sender: Sender<CaptionResult>,
 ) -> Result<RunStart, String> {
     let settings = options.settings;
+    // Output cleanup for language-model captions; the WD tagger's tags skip it.
+    let post = PostProcess {
+        strip_markdown: settings.strip_markdown,
+        strip_preamble: settings.strip_preamble,
+        collapse_whitespace: settings.collapse_whitespace,
+        trigger_word: settings.trigger_word.clone(),
+        trigger_prepend: settings.trigger_prepend,
+    };
     tracing::info!(
         backend = %settings.backend,
         images = options.targets.len(),
@@ -195,17 +219,20 @@ pub fn spawn_caption_run(
                     &cancel,
                     keep_models_loaded,
                     |progress| {
-                        let caption =
+                        let (caption, error) =
                             match (progress.caption, paths_for_result.get(&progress.index)) {
                                 (Some(raw), Some(path)) => {
-                                    Some(finish_caption(path, raw, keep_thinking, true))
+                                    match finish_caption(path, raw, keep_thinking, true, &post) {
+                                        Ok(caption) => (Some(caption), progress.error),
+                                        Err(error) => (None, Some(error)),
+                                    }
                                 }
-                                (caption, _) => caption,
+                                (caption, _) => (caption, progress.error),
                             };
                         let _ = sender.send(CaptionResult {
                             index: progress.index,
                             caption,
-                            error: progress.error,
+                            error,
                             elapsed_seconds: progress.elapsed_seconds,
                         });
                     },
@@ -303,6 +330,7 @@ pub fn spawn_caption_run(
                     let params = params.clone();
                     let prompt = prompt.clone();
                     let separator = separator.clone();
+                    let post = post.clone();
                     std::thread::spawn(move || loop {
                         if cancel.load(Ordering::Relaxed) {
                             return;
@@ -315,15 +343,16 @@ pub fn spawn_caption_run(
                         let (caption, error) = match caption_image_with_retry(
                             &config, &path, &prompt, &params, &cancel,
                         ) {
-                            Ok(caption) => (
-                                Some(finish_caption(
-                                    &path,
-                                    caption,
-                                    params.keep_thinking && !params.disable_thinking,
-                                    false,
-                                )),
-                                None,
-                            ),
+                            Ok(caption) => match finish_caption(
+                                &path,
+                                caption,
+                                params.keep_thinking && !params.disable_thinking,
+                                false,
+                                &post,
+                            ) {
+                                Ok(caption) => (Some(caption), None),
+                                Err(error) => (None, Some(error)),
+                            },
                             Err(error) => (None, Some(error.to_string())),
                         };
                         let _ = sender.send(CaptionResult {
@@ -338,4 +367,26 @@ pub fn spawn_caption_run(
         }
     };
     Ok(RunStart { workers, log_lines })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caption_that_cleans_up_to_nothing_is_a_failure() {
+        let post = PostProcess {
+            strip_markdown: true,
+            ..PostProcess::default()
+        };
+        let image = Path::new("/nonexistent/image.png");
+        assert_eq!(
+            finish_caption(image, "```\n```".into(), false, false, &post),
+            Err(String::from("empty caption after cleanup"))
+        );
+        assert_eq!(
+            finish_caption(image, "**Hi**".into(), false, false, &post),
+            Ok(String::from("Hi"))
+        );
+    }
 }
