@@ -148,7 +148,6 @@ pub fn open(app: &mut TagGuiApp) {
 /// Snapshot the visible images and begin at step 0 (called after the
 /// multi-image confirmation, or directly for a single image).
 pub fn begin_run(app: &mut TagGuiApp) {
-    let state = &mut app.chain;
     // The multi-selection if there is one, else the visible images (the
     // "skip tagged" option does not apply: later steps need tagged images).
     let indices: Vec<usize> = if app.multi_selected.len() > 1 {
@@ -164,6 +163,11 @@ pub fn begin_run(app: &mut TagGuiApp) {
         .into_iter()
         .map(|index| (index, app.images[index].path.clone()))
         .collect();
+    if app.settings.backup_before_caption_run {
+        let target_indices: Vec<usize> = targets.iter().map(|(index, _)| *index).collect();
+        app.backup_captions_before_run(&target_indices);
+    }
+    let state = &mut app.chain;
     state.targets = targets;
     state.step_index = 0;
     state.console.clear();

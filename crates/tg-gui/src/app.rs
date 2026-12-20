@@ -1018,6 +1018,7 @@ impl TagGuiApp {
             .take(target_count)
             .map(|index| (index, self.images[index].path.clone()))
             .collect();
+        let target_indices: Vec<usize> = targets.iter().map(|(index, _)| *index).collect();
         let (sender, receiver) = mpsc::channel();
         self.caption_results = receiver;
         self.caption_cancel = Arc::new(AtomicBool::new(false));
@@ -1051,6 +1052,9 @@ impl TagGuiApp {
         super::presets::remember_model_settings(self);
         self.caption_workers = started.workers;
         self.caption_running = true;
+        if self.settings.backup_before_caption_run {
+            self.backup_captions_before_run(&target_indices);
+        }
         // One undo entry for the whole run, pushed before any caption lands.
         if self.caption_position != CaptionPosition::DoNotAdd {
             self.push_undo();
@@ -1060,6 +1064,32 @@ impl TagGuiApp {
         self.caption_failures.clear();
         self.caption_done_count = 0;
         self.caption_target_count = target_count;
+    }
+
+    /// Opt-in safety copy: copies the existing caption files of the run's
+    /// target images into a `.taggui-backup` folder. A failure is logged and
+    /// never stops the run.
+    pub(crate) fn backup_captions_before_run(&mut self, targets: &[usize]) {
+        let folder = self.folder.clone().or_else(|| {
+            targets
+                .first()
+                .and_then(|&index| self.images[index].path.parent().map(PathBuf::from))
+        });
+        let Some(folder) = folder else {
+            return;
+        };
+        let paths: Vec<PathBuf> = targets
+            .iter()
+            .map(|&index| self.images[index].path.clone())
+            .collect();
+        match sidecar::backup_all(&paths, &folder) {
+            Ok((_, 0)) => self.log("No caption files to back up."),
+            Ok((backup_dir, count)) => self.log(format!(
+                "Backed up {count} caption files to {}",
+                backup_dir.display()
+            )),
+            Err(error) => self.log(format!("Could not back up captions: {error}")),
+        }
     }
 
     /// Images a captioning run covers: the multi-selection if there is

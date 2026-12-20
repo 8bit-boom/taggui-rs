@@ -60,6 +60,9 @@ pub struct Settings {
     pub window_maximized: bool,
     /// Open the most recent folder automatically at startup.
     pub reopen_last_folder: bool,
+    /// Copy every existing caption (.txt) file into a `.taggui-backup`
+    /// folder before a captioning run starts. Off by default.
+    pub backup_before_caption_run: bool,
     /// Colour theme: "system" (follow the OS), "dark" or "light".
     pub theme: String,
     /// View menu state (which side panels are shown).
@@ -200,6 +203,7 @@ impl Default for Settings {
             window_size: None,
             window_maximized: false,
             reopen_last_folder: true,
+            backup_before_caption_run: false,
             theme: "system".to_owned(),
             show_presets: true,
             show_tags: true,
@@ -330,6 +334,28 @@ mod tests {
         Settings::default().save(&path).unwrap();
         let loaded = Settings::load(&path).unwrap();
         assert_eq!(loaded, Settings::default());
+    }
+
+    #[test]
+    fn backup_before_caption_run_defaults_to_false_when_key_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "font_size = 20\n").unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert!(!loaded.backup_before_caption_run);
+    }
+
+    #[test]
+    fn backup_before_caption_run_round_trips_true() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let settings = Settings {
+            backup_before_caption_run: true,
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert!(loaded.backup_before_caption_run);
     }
 
     #[test]

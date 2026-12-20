@@ -76,6 +76,16 @@ pub fn settings_window(ctx: &egui::Context, app: &mut TagGuiApp) {
                     ui.label("Startup");
                     ui.checkbox(&mut settings.reopen_last_folder, "Reopen the last folder");
                     ui.end_row();
+                    ui.label("Captions");
+                    ui.checkbox(
+                        &mut settings.backup_before_caption_run,
+                        "Back up captions before each captioning run",
+                    )
+                    .on_hover_text(
+                        "Copies every existing caption (.txt) file into a .taggui-backup \
+                         folder inside the dataset folder before a captioning run starts.",
+                    );
+                    ui.end_row();
                     ui.label("UI scale (%)");
                     ui.add(egui::DragValue::new(&mut settings.ui_scale_percent).range(50..=300));
                     ui.end_row();
