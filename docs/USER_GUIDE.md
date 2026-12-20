@@ -182,6 +182,11 @@ The **Dataset** panel at the bottom works on the whole folder:
 * **All tags**:
   * **Rename**: change a tag across every image.
   * **Delete everywhere**: remove a tag from every image.
+  * **Normalize tags (visible images)**: tick any of Trim, Lowercase,
+    Underscores to spaces, Collapse spaces, Remove duplicates, Remove empty,
+    then press **Normalize**.
+  * **Add / remove a tag (visible images)**: type a tag, then **Add to all**
+    (optionally *At start*) or **Remove from all**.
 * **Batch reorder (visible images)**: **Sort A-Z (keep first)** or **Reverse
   (keep first)**. The first tag (often a trigger word) stays where it is.
 * **Find and replace (visible images)**: enter *Find* and *Replace with*.
@@ -193,6 +198,20 @@ The **Dataset** panel at the bottom works on the whole folder:
   list.
 
 All of these can be undone with **Ctrl+Z**.
+
+Three report-only windows are opened from the top bar. They never change
+files:
+
+* **Health...**: lists images with no caption, too few or too many tags,
+  duplicate or blank tags, over-long captions, small images, extreme aspect
+  ratios or unreadable sizes. Thresholds are adjustable; click a row to
+  select that image.
+* **Duplicates...**: finds near-duplicate images by appearance. *Max
+  difference* 0 means identical, higher is looser (default 4). Click a file
+  name to select it. Deleting or moving duplicates is up to you.
+* **Review...**: step through captions. **Approve** and **Flag** mark each
+  image and advance to the next unreviewed one; **Retry flagged** re-captions
+  the flagged images.
 
 ## 9. Auto-captioning
 
@@ -483,6 +502,14 @@ it started when you close it.
   AVIF, BMP, TIFF or GIF, with a quality setting for lossy formats. You can
   delete the original files afterwards. The sidecar caption moves with the
   image.
+* **Output cleanup** (Auto-Captioner): strips markdown, "Here is the
+  caption:" preambles and extra whitespace, can add a trigger word at the
+  start or end, and (on by default) skips captions that are empty or look like
+  refusals so they never overwrite a good caption.
+* **Failures list**: after a run, failed images appear under "N failed" with
+  **Retry failed** and **Copy errors**; click a row to select that image.
+* **Back up captions before each run** (Settings): copies existing `.txt`
+  files into `.taggui-backup` first.
 * **Open logs**: opens the folder that holds the log files.
 * **Recent**: reopens a recently used folder.
 
@@ -490,7 +517,7 @@ it started when you close it.
 
 Open **Settings...** from the top bar. Changes apply immediately.
 
-* **Theme**: System, Dark or Light.
+* **Theme**: System, Dark or Light, and **High contrast text and outlines**.
 * **Font size** and **UI scale**.
 * **Image width in image list** and **Small image below** (thumbnail sizes).
 * **File types to show in image list**.
@@ -514,6 +541,14 @@ Your settings file is `config.toml` in the app's configuration folder
 | Ctrl-click, Shift-click | multi-select in the image list |
 | Enter | add the typed tag |
 | Alt+1 .. Alt+9 | apply tag preset 1 .. 9 |
+| Home / End | first / last visible image |
+| Page Up / Page Down | back / forward 10 images |
+| Ctrl+F | focus the filter box |
+| F or double-click (viewer) | fit image to the window |
+| 1 (viewer) | show the image at 100% |
+| Scroll wheel (viewer) | zoom about the cursor |
+
+Single-key shortcuts are ignored while you are typing in a text field.
 
 ## 19. Logs and crashes
 
@@ -543,6 +578,8 @@ before starting.
 | Tags are numbers | An old WD model file without a header. Re-download the tagger with the Model Manager so `selected_tags.csv` matches. |
 | "only one environment is allowed per process" | Fixed in current builds; update and rebuild. |
 | WD tagger will not load | Check that `selected_tags.csv` is next to `model.onnx`. |
+| A model download stops or is cancelled | Start it again: the partial `.part` file is kept and resumes where it stopped. |
+| Many images fail with "model refused" | Turn off **Skip captions that look like refusals** if your captions legitimately start that way, or reword the prompt. |
 | Remote server not reachable | Check the **Server URL** (include `/v1`), that the server is running, and any firewall or WSL networking. |
 | The app crashes | Look in the `logs` folder for `crash.log` and the newest log; attach both when reporting. |
 | Build fails on Windows | Re-run `install.bat`; it is safe to repeat, and it falls back to a CPU build if the GPU build fails. |

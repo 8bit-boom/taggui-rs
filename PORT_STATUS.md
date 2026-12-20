@@ -100,3 +100,11 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | `install.bat` CUDA arch | Builds llama.cpp CUDA kernels only for the installed GPU |
 | Logging | **done** | `tracing` -> daily rolling file + stderr, `TAGGUI_LOG`/`RUST_LOG` filter, panic hook with backtrace, console mirrored, Settings "Open folder", synchronous writes, native llama/ggml log capture, `crash.log` from signal/SEH handlers, unclean-exit notice |
 | Image reading | **done** | Content-sniffed decoding (`tg_core::imageio`), so a JPEG named `.png` loads (thumbnails, tagger, captioners) |
+| Failures panel | Scrollable list, click to select, Copy errors, Retry failed (skips the confirm dialog) |
+| Output cleanup | `tg-core::postprocess`: strip markdown / preambles, tidy whitespace, trigger word, refusal and empty-caption validation |
+| Resilience | Retry with backoff for remote captioning; atomic settings save with corrupt-file backup; optional caption backup before runs; one undo step per run |
+| Downloads | Resumable `.part` files, size verification, cancel button, readable HTTP errors |
+| Dataset tools | Health check, near-duplicate finder (dHash), caption review mode, bulk normalize / add / remove tags |
+| Performance | Parallel folder scan, virtualised image list, capped on-demand thumbnail cache, persistent decode workers |
+| Viewer / accessibility | Zoom about cursor, fit/100% keys, status overlay, high-contrast setting, selection not colour-only |
+| Prompt templates | 17 purposes (Basic and Detailed groups) x 6 target models x captioner suffixes |
