@@ -504,8 +504,18 @@ fn prompt_template_picker(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     egui::ComboBox::from_id_salt("tpl_purpose")
         .selected_text(PURPOSES[purpose])
         .show_ui(ui, |ui| {
-            for (i, name) in PURPOSES.iter().enumerate() {
-                ui.selectable_value(&mut purpose, i, *name);
+            // Two groups: the short everyday purposes, then the long-form
+            // "Detailed ..." ones.
+            for (heading, detailed) in [("Basic", false), ("Detailed", true)] {
+                ui.label(egui::RichText::new(heading).weak().small());
+                for (i, name) in PURPOSES.iter().enumerate() {
+                    if name.starts_with("Detailed") == detailed {
+                        ui.selectable_value(&mut purpose, i, *name);
+                    }
+                }
+                if !detailed {
+                    ui.separator();
+                }
             }
         });
     egui::ComboBox::from_id_salt("tpl_captioner")
