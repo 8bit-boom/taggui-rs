@@ -738,6 +738,402 @@ mod tests {
         );
     }
 
+    /// Read one HTTP request (headers plus a Content-Length body) from `stream`
+    /// and return the body text.
+    fn read_request_body(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        let mut data = Vec::new();
+        let mut buf = [0u8; 4096];
+        let header_end = loop {
+            if let Some(pos) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+                break pos + 4;
+            }
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => break data.len(),
+                Ok(n) => data.extend_from_slice(&buf[..n]),
+            }
+        };
+        let headers = String::from_utf8_lossy(&data[..header_end]).to_lowercase();
+        let content_length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        while data.len() < header_end + content_length {
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => data.extend_from_slice(&buf[..n]),
+            }
+        }
+        let end = (header_end + content_length).min(data.len());
+        String::from_utf8_lossy(&data[header_end..end]).into_owned()
+    }
+
+    /// A tiny blocking HTTP/1.1 server on 127.0.0.1. It answers exactly
+    /// `responses.len()` connections in order with the given status and JSON
+    /// body, and records each request body. Returns the base URL
+    /// (`http://127.0.0.1:PORT/v1`), the captured bodies and the thread handle.
+    fn mock_server(
+        responses: Vec<(u16, String)>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&captured);
+        let handle = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            for (status, body) in responses {
+                // Poll so a client that never connects cannot hang the test.
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(_) if Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => return,
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                let request_body = read_request_body(&mut stream);
+                sink.lock().unwrap().push(request_body);
+                let reason = match status {
+                    200 => "OK",
+                    400 => "Bad Request",
+                    401 => "Unauthorized",
+                    404 => "Not Found",
+                    429 => "Too Many Requests",
+                    503 => "Service Unavailable",
+                    _ => "Error",
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://127.0.0.1:{port}/v1"), captured, handle)
+    }
+
+    fn chat_reply(content: &str) -> String {
+        serde_json::json!({ "choices": [{ "message": { "content": content } }] }).to_string()
+    }
+
+    fn mock_config(base_url: String) -> EndpointConfig {
+        EndpointConfig {
+            base_url,
+            api_key: None,
+            model_name: Some("test-model".into()),
+        }
+    }
+
+    /// Write a 4x4 PNG into a fresh tempdir and return both.
+    fn four_by_four_png() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("img.png");
+        image::RgbImage::from_pixel(4, 4, image::Rgb([200, 0, 0]))
+            .save(&path)
+            .unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn caption_image_success_sends_model_prompt_image_and_max_tokens() {
+        let (mock_base, captured, handle) = mock_server(vec![(200, chat_reply("A red square."))]);
+        let (_dir, path) = four_by_four_png();
+        let params = GenerationParams {
+            max_tokens: 77,
+            ..GenerationParams::default()
+        };
+        let caption = caption_image(
+            &mock_config(mock_base),
+            &path,
+            "Describe the image.",
+            &params,
+        )
+        .unwrap();
+        handle.join().unwrap();
+        assert_eq!(caption, "A red square.");
+
+        let bodies = captured.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        let body: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+        assert_eq!(body["model"], "test-model");
+        assert_eq!(body["max_tokens"], 77);
+        assert_eq!(body["messages"][0]["role"], "user");
+        let parts = &body["messages"][0]["content"];
+        assert_eq!(parts[0]["type"], "image_url");
+        let url = parts[0]["image_url"]["url"].as_str().unwrap();
+        assert!(url.starts_with("data:image/jpeg;base64,"), "{url}");
+        assert_eq!(parts[1]["type"], "text");
+        assert_eq!(parts[1]["text"], "Describe the image.");
+        // Greedy by default: temperature is sent as 0.
+        assert_eq!(body["temperature"], 0.0);
+    }
+
+    #[test]
+    fn caption_image_401_maps_to_http_error_with_snippet() {
+        let (mock_base, _captured, handle) =
+            mock_server(vec![(401, r#"{"error":"invalid api key"}"#.to_owned())]);
+        let (_dir, path) = four_by_four_png();
+        let error = caption_image(
+            &mock_config(mock_base),
+            &path,
+            "prompt",
+            &GenerationParams::default(),
+        )
+        .unwrap_err();
+        handle.join().unwrap();
+        match error {
+            CaptionError::Http { status, body } => {
+                assert_eq!(status, 401);
+                assert!(body.contains("invalid api key"), "{body}");
+            }
+            other => panic!("expected an Http error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn caption_image_strips_think_block_unless_kept() {
+        let raw = "<think>plan</think>The caption";
+        let (mock_base, _captured, handle) = mock_server(vec![(200, chat_reply(raw))]);
+        let (_dir, path) = four_by_four_png();
+        let caption = caption_image(
+            &mock_config(mock_base),
+            &path,
+            "prompt",
+            &GenerationParams::default(),
+        )
+        .unwrap();
+        handle.join().unwrap();
+        assert_eq!(caption, "The caption");
+    }
+
+    #[test]
+    fn caption_image_keeps_think_block_when_asked() {
+        let raw = "<think>plan</think>The caption";
+        let (mock_base, _captured, handle) = mock_server(vec![(200, chat_reply(raw))]);
+        let (_dir, path) = four_by_four_png();
+        let params = GenerationParams {
+            keep_thinking: true,
+            ..GenerationParams::default()
+        };
+        let caption = caption_image(&mock_config(mock_base), &path, "prompt", &params).unwrap();
+        handle.join().unwrap();
+        assert_eq!(caption, "<think>plan</think>The caption");
+    }
+
+    #[test]
+    fn caption_image_keep_thinking_uses_separate_reasoning_field() {
+        let body = serde_json::json!({
+            "choices": [{ "message": {
+                "content": "The caption",
+                "reasoning_content": "plan",
+            } }]
+        })
+        .to_string();
+        let (mock_base, _captured, handle) = mock_server(vec![(200, body)]);
+        let (_dir, path) = four_by_four_png();
+        let params = GenerationParams {
+            keep_thinking: true,
+            ..GenerationParams::default()
+        };
+        let caption = caption_image(&mock_config(mock_base), &path, "prompt", &params).unwrap();
+        handle.join().unwrap();
+        assert_eq!(caption, "<think>\nplan\n</think>\n\nThe caption");
+    }
+
+    #[test]
+    fn caption_image_with_retry_recovers_after_503() {
+        let (mock_base, captured, handle) = mock_server(vec![
+            (503, r#"{"error":"busy"}"#.to_owned()),
+            (200, chat_reply("Recovered caption.")),
+        ]);
+        let (_dir, path) = four_by_four_png();
+        let params = GenerationParams {
+            max_retries: 1,
+            ..GenerationParams::default()
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        // One real backoff wait (2 s) happens here.
+        let caption =
+            caption_image_with_retry(&mock_config(mock_base), &path, "prompt", &params, &cancel)
+                .unwrap();
+        handle.join().unwrap();
+        assert_eq!(caption, "Recovered caption.");
+        assert_eq!(captured.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn caption_image_with_retry_gives_up_without_retries_left() {
+        let (mock_base, captured, handle) =
+            mock_server(vec![(503, r#"{"error":"busy"}"#.to_owned())]);
+        let (_dir, path) = four_by_four_png();
+        let params = GenerationParams {
+            max_retries: 0,
+            ..GenerationParams::default()
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let error =
+            caption_image_with_retry(&mock_config(mock_base), &path, "prompt", &params, &cancel)
+                .unwrap_err();
+        handle.join().unwrap();
+        assert!(
+            matches!(error, CaptionError::Http { status: 503, .. }),
+            "{error}"
+        );
+        assert_eq!(captured.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn caption_image_does_not_retry_client_errors() {
+        let (mock_base, captured, handle) =
+            mock_server(vec![(400, r#"{"error":"bad request"}"#.to_owned())]);
+        let (_dir, path) = four_by_four_png();
+        let params = GenerationParams {
+            max_retries: 2,
+            ..GenerationParams::default()
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let error =
+            caption_image_with_retry(&mock_config(mock_base), &path, "prompt", &params, &cancel)
+                .unwrap_err();
+        handle.join().unwrap();
+        assert!(
+            matches!(error, CaptionError::Http { status: 400, .. }),
+            "{error}"
+        );
+        // No retry was made, so only one request reached the server.
+        assert_eq!(captured.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn connection_refused_is_a_retryable_request_error() {
+        // Bind then drop a listener to get a loopback port with nothing on it.
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let (_dir, path) = four_by_four_png();
+        let config = mock_config(format!("http://127.0.0.1:{port}/v1"));
+        let error =
+            caption_image(&config, &path, "prompt", &GenerationParams::default()).unwrap_err();
+        assert!(matches!(error, CaptionError::Request { .. }), "{error}");
+        assert!(is_retryable(&error), "{error}");
+    }
+
+    #[test]
+    fn downscaled_data_uri_is_smaller_than_the_source() {
+        use base64::Engine;
+        use image::GenericImageView;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.png");
+        image::RgbImage::from_pixel(8, 4, image::Rgb([10, 20, 30]))
+            .save(&path)
+            .unwrap();
+
+        // Downscaling the source image directly.
+        let source = tg_core::imageio::open_image(&path).unwrap();
+        assert_eq!(source.dimensions(), (8, 4));
+        assert_eq!(downscale(source, 2).dimensions(), (2, 1));
+
+        // The data URI carries the shrunken JPEG, whose longest side is capped.
+        let full = image_to_data_uri(&path, 0).unwrap();
+        let small = image_to_data_uri(&path, 2).unwrap();
+        let decode = |uri: &str| {
+            let encoded = uri.strip_prefix("data:image/jpeg;base64,").unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap();
+            image::load_from_memory(&bytes).unwrap().dimensions()
+        };
+        assert_eq!(decode(&full), (8, 4));
+        let (width, height) = decode(&small);
+        assert!(width.max(height) <= 2, "{width}x{height}");
+    }
+
+    #[test]
+    fn data_uri_for_a_missing_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = image_to_data_uri(&dir.path().join("missing.png"), 0).unwrap_err();
+        assert!(
+            matches!(error, CaptionError::UnexpectedResponse(_)),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn normalize_reasoning_tags_rewrites_gemma_markers() {
+        assert_eq!(
+            normalize_reasoning_tags("<|channel>thought\nwhy<channel|>a cat"),
+            "<think>\nwhy</think>a cat"
+        );
+        // Unbalanced: a bare opener is dropped, a bare closer becomes a closing tag.
+        assert_eq!(normalize_reasoning_tags("<|channel>a cat"), "a cat");
+        assert_eq!(
+            normalize_reasoning_tags("why<channel|>a cat"),
+            "why</think>a cat"
+        );
+        // Ordinary text and existing think tags pass through untouched.
+        assert_eq!(normalize_reasoning_tags("a cat"), "a cat");
+        assert_eq!(
+            normalize_reasoning_tags("<think>hm</think>a cat"),
+            "<think>hm</think>a cat"
+        );
+    }
+
+    #[test]
+    fn split_reasoning_handles_missing_and_repeated_blocks() {
+        // Only an opening tag: no closing tag means no reasoning is separated.
+        assert_eq!(split_reasoning("<think>hm"), (None, "<think>hm".to_owned()));
+        // Two blocks: the first closing tag splits, the second stays in the answer.
+        assert_eq!(
+            split_reasoning("<think>a</think>x<think>b</think>y"),
+            (Some("a".to_owned()), "x<think>b</think>y".to_owned())
+        );
+        // Gemma markers split like think tags.
+        assert_eq!(
+            split_reasoning("<|channel>thought\nwhy<channel|>a cat"),
+            (Some("why".to_owned()), "a cat".to_owned())
+        );
+    }
+
+    #[test]
+    fn retryable_matrix_covers_rate_limits_and_server_errors() {
+        let http = |status| CaptionError::Http {
+            status,
+            body: String::new(),
+        };
+        for status in [429, 500, 502, 503] {
+            assert!(is_retryable(&http(status)), "{status} should retry");
+        }
+        for status in [400, 401, 403, 404, 422] {
+            assert!(!is_retryable(&http(status)), "{status} should not retry");
+        }
+        assert!(!is_retryable(&CaptionError::InvalidBaseUrl("x".into())));
+    }
+
+    #[test]
+    fn backoff_is_monotonic_and_capped() {
+        let delays: Vec<Duration> = (0..10).map(backoff_delay).collect();
+        assert!(delays.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(*delays.last().unwrap(), Duration::from_secs(8));
+        assert!(delays.iter().all(|delay| *delay <= Duration::from_secs(8)));
+    }
+
     #[test]
     fn generated_templates_are_present() {
         // The generated module must expose the same shape as Python.

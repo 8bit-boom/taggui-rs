@@ -419,6 +419,66 @@ mod tests {
     }
 
     #[test]
+    fn kept_reasoning_is_saved_next_to_the_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("img.png");
+        let post = PostProcess::default();
+        assert_eq!(
+            finish_caption(
+                &image,
+                "<think>plan</think>The caption".into(),
+                true,
+                false,
+                false,
+                &post
+            ),
+            Ok(String::from("The caption"))
+        );
+        let saved = std::fs::read_to_string(dir.path().join("img.think.txt")).unwrap();
+        assert_eq!(saved, "plan\n");
+    }
+
+    #[test]
+    fn no_reasoning_file_when_thinking_is_not_kept_or_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("img.png");
+        let post = PostProcess::default();
+        // Kept-thinking mode but no reasoning in the reply: nothing to save.
+        assert_eq!(
+            finish_caption(&image, "A cat".into(), true, false, false, &post),
+            Ok(String::from("A cat"))
+        );
+        // Thinking not kept: the reply is used as-is and nothing is written.
+        assert_eq!(
+            finish_caption(
+                &image,
+                "<think>plan</think>The caption".into(),
+                false,
+                false,
+                false,
+                &post
+            ),
+            Ok(String::from("<think>plan</think>The caption"))
+        );
+        assert!(!dir.path().join("img.think.txt").exists());
+    }
+
+    #[test]
+    fn tidy_drops_trailing_extras_only_when_enabled() {
+        let image = Path::new("/nonexistent/image.png");
+        let post = PostProcess::default();
+        let raw = "<think>plan</think>Line one\n**Notes**\nmore";
+        assert_eq!(
+            finish_caption(image, raw.into(), true, true, false, &post),
+            Ok(String::from("Line one"))
+        );
+        assert_eq!(
+            finish_caption(image, raw.into(), true, false, false, &post),
+            Ok(String::from("Line one\n**Notes**\nmore"))
+        );
+    }
+
+    #[test]
     fn short_caption_is_a_failure_only_when_validation_is_on() {
         let post = PostProcess::default();
         let image = Path::new("/nonexistent/image.png");
