@@ -145,8 +145,13 @@ pub struct TagGuiApp {
     /// Lazily-built CLIP tokenizer for the editor's token counter.
     pub token_counter: Option<tg_core::filter::TokenCounter>,
     pub tag_list: crate::tag_list::TagListState,
-    /// `(font_size, ui_scale_percent)` last applied to the egui context.
-    pub applied_appearance: Option<(u32, u32, String, bool)>,
+    /// `(font_size, effective zoom percent, theme, high contrast, scale mode)`
+    /// last applied to the egui context.
+    pub applied_appearance: Option<(u32, u32, String, bool, String)>,
+    /// Zoom asked for by the scale mode, before the window-size soft cap.
+    pub requested_zoom: f32,
+    /// Zoom actually applied to the egui context (after the soft cap).
+    pub effective_zoom: f32,
     /// Filter text as typed; `filter_parsed` is the parsed result.
     pub filter_text: String,
     /// Set by Ctrl+F; the filter box takes focus on the next frame.
@@ -383,6 +388,8 @@ impl TagGuiApp {
             token_counter: None,
             tag_list: Default::default(),
             applied_appearance: None,
+            requested_zoom: 1.0,
+            effective_zoom: 1.0,
             filter_text: String::new(),
             focus_filter: false,
             filter_parsed: None,
@@ -1384,7 +1391,26 @@ impl TagGuiApp {
             if input.modifiers.ctrl && input.key_pressed(Key::Y) {
                 self.redo();
             }
+            if input.modifiers.ctrl
+                && (input.key_pressed(Key::Equals) || input.key_pressed(Key::Plus))
+            {
+                self.step_ui_scale(10);
+            }
+            if input.modifiers.ctrl && input.key_pressed(Key::Minus) {
+                self.step_ui_scale(-10);
+            }
+            if input.modifiers.ctrl && input.key_pressed(Key::Num0) {
+                self.settings.ui_scale_mode = "auto".to_owned();
+            }
         });
+    }
+
+    /// Ctrl+= / Ctrl+-: switches to manual scale and moves the on-screen
+    /// scale by `delta` percent.
+    fn step_ui_scale(&mut self, delta: i32) {
+        let current = (self.effective_zoom * 100.0).round() as u32;
+        self.settings.ui_scale_percent = crate::layout::step_scale(current, delta);
+        self.settings.ui_scale_mode = "manual".to_owned();
     }
 }
 

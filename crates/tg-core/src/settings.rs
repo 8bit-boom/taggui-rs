@@ -23,6 +23,10 @@ pub struct Settings {
     pub font_size: u32,
     /// UI scale in percent (50-300), the Python `ui_scale_percent`.
     pub ui_scale_percent: u32,
+    /// How the zoom is chosen: "auto" (from the monitor size), "manual"
+    /// (`ui_scale_percent`), or "" when unset. Unset is resolved by
+    /// [`Settings::resolved_scale_mode`].
+    pub ui_scale_mode: String,
     pub danbooru_tags_csv_path: String,
     /// Saved image-list filters, name -> filter text.
     pub saved_filters: std::collections::BTreeMap<String, String>,
@@ -158,6 +162,21 @@ pub struct CaptionSettings {
     pub validate_captions: bool,
 }
 
+impl Settings {
+    /// The effective UI scale mode, `"auto"` or `"manual"`. An unset mode
+    /// (`ui_scale_mode` empty, as in configs from before the option existed)
+    /// is manual when the user had changed the scale from 100%, so their
+    /// choice is kept, and auto otherwise.
+    pub fn resolved_scale_mode(&self) -> &'static str {
+        match self.ui_scale_mode.as_str() {
+            "manual" => "manual",
+            "auto" => "auto",
+            _ if self.ui_scale_percent != 100 => "manual",
+            _ => "auto",
+        }
+    }
+}
+
 impl Default for CaptionSettings {
     fn default() -> Self {
         Self {
@@ -212,6 +231,7 @@ impl Default for Settings {
             autocomplete_tags: true,
             font_size: 16,
             ui_scale_percent: 100,
+            ui_scale_mode: String::new(),
             danbooru_tags_csv_path: String::new(),
             saved_filters: std::collections::BTreeMap::new(),
             tag_presets: Vec::new(),
@@ -549,5 +569,41 @@ mod tests {
         let again = Settings::load(&path).unwrap();
         assert_eq!(again.window_size, Some([1200.0, 800.0]));
         assert!(!again.show_presets && again.show_captioner);
+    }
+
+    #[test]
+    fn resolved_scale_mode_defaults_by_percent() {
+        let unset_100 = Settings::default();
+        assert_eq!(unset_100.resolved_scale_mode(), "auto");
+        let unset_150 = Settings {
+            ui_scale_percent: 150,
+            ..Settings::default()
+        };
+        assert_eq!(unset_150.resolved_scale_mode(), "manual");
+    }
+
+    #[test]
+    fn resolved_scale_mode_explicit_values_win() {
+        let manual_100 = Settings {
+            ui_scale_mode: "manual".to_owned(),
+            ..Settings::default()
+        };
+        assert_eq!(manual_100.resolved_scale_mode(), "manual");
+        let auto_150 = Settings {
+            ui_scale_mode: "auto".to_owned(),
+            ui_scale_percent: 150,
+            ..Settings::default()
+        };
+        assert_eq!(auto_150.resolved_scale_mode(), "auto");
+    }
+
+    #[test]
+    fn old_toml_without_scale_mode_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "ui_scale_percent = 125\n").unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded.ui_scale_mode, "");
+        assert_eq!(loaded.resolved_scale_mode(), "manual");
     }
 }

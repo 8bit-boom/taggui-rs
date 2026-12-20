@@ -64,6 +64,124 @@ pub fn filter_width(available_width: f32) -> f32 {
     (available_width * 0.25).clamp(120.0, 320.0)
 }
 
+/// Zoom for automatic UI scaling, from the monitor's height in points:
+/// small screens get a smaller UI, large ones a bigger one. Missing or
+/// non-finite sizes give 1.0.
+pub fn auto_zoom(monitor_points: Option<[f32; 2]>) -> f32 {
+    let Some([_, height]) = monitor_points else {
+        return 1.0;
+    };
+    if !height.is_finite() {
+        1.0
+    } else if height < 700.0 {
+        0.85
+    } else if height < 1500.0 {
+        1.0
+    } else if height < 1900.0 {
+        1.25
+    } else {
+        1.5
+    }
+}
+
+/// The zoom the settings ask for, before the window-size soft cap: the
+/// manual percent (clamped to 50..=300) when `mode` is "manual", otherwise
+/// the automatic zoom for the monitor.
+pub fn requested_zoom(mode: &str, manual_percent: u32, monitor_points: Option<[f32; 2]>) -> f32 {
+    if mode == "manual" {
+        manual_percent.clamp(50, 300) as f32 / 100.0
+    } else {
+        auto_zoom(monitor_points)
+    }
+}
+
+/// The narrowest logical width the soft cap keeps the UI at, in points.
+pub const MIN_COMPACT_POINTS: f32 = 640.0;
+
+/// Limits `requested` so that the window's logical width does not drop below
+/// [`MIN_COMPACT_POINTS`] when it is big enough in pixels. `window_width_at_zoom_1`
+/// is the window width in pixels divided by the zoom factor (points at 100%).
+/// The result stays within 0.6..=3.0. Non-finite inputs give the clamped
+/// request.
+pub fn effective_zoom(requested: f32, window_width_at_zoom_1: f32) -> f32 {
+    if !requested.is_finite() || !window_width_at_zoom_1.is_finite() {
+        return if requested.is_finite() {
+            requested.clamp(0.6, 3.0)
+        } else {
+            1.0
+        };
+    }
+    let cap = window_width_at_zoom_1 / MIN_COMPACT_POINTS;
+    requested.min(cap).clamp(0.6, 3.0)
+}
+
+/// Moves a scale percent by `delta` steps, kept within 50..=300.
+pub fn step_scale(percent: u32, delta: i32) -> u32 {
+    (percent as i32 + delta).clamp(50, 300) as u32
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::*;
+
+    #[test]
+    fn auto_zoom_follows_monitor_height() {
+        assert_eq!(auto_zoom(None), 1.0);
+        assert_eq!(auto_zoom(Some([f32::NAN, 1080.0])), 1.0);
+        assert_eq!(auto_zoom(Some([1280.0, 600.0])), 0.85);
+        assert_eq!(auto_zoom(Some([1920.0, 1080.0])), 1.0);
+        assert_eq!(auto_zoom(Some([2560.0, 1499.0])), 1.0);
+        assert_eq!(auto_zoom(Some([2560.0, 1500.0])), 1.25);
+        assert_eq!(auto_zoom(Some([3840.0, 1900.0])), 1.5);
+    }
+
+    #[test]
+    fn requested_zoom_uses_mode() {
+        assert_eq!(requested_zoom("manual", 150, Some([1920.0, 600.0])), 1.5);
+        assert_eq!(requested_zoom("manual", 10, None), 0.5);
+        assert_eq!(requested_zoom("manual", 999, None), 3.0);
+        assert_eq!(requested_zoom("auto", 150, Some([1920.0, 600.0])), 0.85);
+        assert_eq!(requested_zoom("auto", 150, None), 1.0);
+    }
+
+    #[test]
+    fn effective_zoom_normal_window_keeps_request() {
+        // 1600 points wide: the cap is 2.5, above the request.
+        assert_eq!(effective_zoom(1.25, 1600.0), 1.25);
+    }
+
+    #[test]
+    fn effective_zoom_is_capped_for_small_windows() {
+        // 800 points wide at 100%: the cap is 1.25, so a 1.5 request is cut.
+        assert_eq!(effective_zoom(1.5, 800.0), 1.25);
+    }
+
+    #[test]
+    fn effective_zoom_has_a_floor_and_ceiling() {
+        // A tiny window would cap below the floor.
+        assert_eq!(effective_zoom(1.0, 100.0), 0.6);
+        assert_eq!(effective_zoom(4.0, 10_000.0), 3.0);
+    }
+
+    #[test]
+    fn effective_zoom_non_finite_inputs() {
+        assert_eq!(effective_zoom(f32::NAN, 800.0), 1.0);
+        assert_eq!(effective_zoom(1.5, f32::NAN), 1.5);
+        assert_eq!(effective_zoom(f32::INFINITY, f32::NAN), 1.0);
+        assert_eq!(effective_zoom(9.0, f32::NAN), 3.0);
+    }
+
+    #[test]
+    fn step_scale_stays_within_limits() {
+        assert_eq!(step_scale(100, 10), 110);
+        assert_eq!(step_scale(100, -10), 90);
+        assert_eq!(step_scale(295, 10), 300);
+        assert_eq!(step_scale(300, 10), 300);
+        assert_eq!(step_scale(55, -10), 50);
+        assert_eq!(step_scale(50, -10), 50);
+    }
+}
+
 /// The narrowest window at which the top bar still shows the folder path and
 /// the counter's trailing "images" word.
 pub const TOP_BAR_FULL_MIN_WIDTH: f32 = 700.0;

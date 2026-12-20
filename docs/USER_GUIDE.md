@@ -539,7 +539,17 @@ it started when you close it.
 Open **Settings...** from the top bar. Changes apply immediately.
 
 * **Theme**: System, Dark or Light, and **High contrast text and outlines**.
-* **Font size** and **UI scale**.
+* **Font size** (a slider, 8 to 32 pt) and **UI scale**.
+* **UI scale: Auto or Manual.** Auto picks a size from your monitor (smaller
+  screens get a smaller UI). Manual uses the **Scale (%)** slider (50 to
+  250%). Switching from Auto to Manual starts at the scale you see.
+* **Soft cap for small windows**: when a window is narrow, the UI is reduced
+  so it stays at least 640 points wide. The note under the scale says
+  "Reduced to N% to fit this window" when this happens.
+* **Reset appearance** sets the font size to 16 pt, the scale to 100% and the
+  mode to Auto.
+* Settings from before this option keep their scale: a scale other than 100%
+  is treated as Manual.
 * **Image width in image list** and **Small image below** (thumbnail sizes).
 * **File types to show in image list**.
 * **Tag separator** and **Insert space after tag separator**.
@@ -568,6 +578,8 @@ it is safe to delete.
 | Home / End | first / last visible image |
 | Page Up / Page Down | back / forward 10 images |
 | Ctrl+F | focus the filter box |
+| Ctrl+= (or Ctrl++) / Ctrl+- | UI scale up / down 10% (switches to Manual) |
+| Ctrl+0 | UI scale back to Auto |
 | F or double-click (viewer) | fit image to the window |
 | 1 (viewer) | show the image at 100% |
 | Scroll wheel (viewer) | zoom about the cursor |
