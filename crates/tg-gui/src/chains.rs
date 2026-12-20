@@ -264,12 +264,13 @@ pub fn begin_run(app: &mut TagGuiApp) {
         .into_iter()
         .map(|index| (index, app.images[index].path.clone()))
         .collect();
-    let warnings: Vec<String> = invalid_inputs(&app.chain.steps)
+    let mut warnings: Vec<String> = invalid_inputs(&app.chain.steps)
         .into_iter()
         .map(|(number, picked)| {
             format!("Step {number} uses outputs of step {picked}, which has not run yet - ignored.")
         })
         .collect();
+    warnings.extend(chain_warnings(&app.chain.steps));
     for warning in &warnings {
         app.log(warning.clone());
     }
@@ -475,6 +476,167 @@ pub fn apply_recipe(current: &str, recipe: usize, append: bool) -> String {
     format!("{}\n\n{addon}", current.trim_end())
 }
 
+/// One finding about how a step uses earlier outputs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hint {
+    /// A problem (true) or a confirmation of what the step reads (false).
+    pub warn: bool,
+    pub text: String,
+}
+
+/// Which chain variables a prompt uses.
+#[derive(Default)]
+struct PromptUse {
+    captions: bool,
+    tags: bool,
+    previous: bool,
+    steps: Vec<u32>,
+}
+
+fn prompt_use(prompt: &str) -> PromptUse {
+    let lower = prompt.to_lowercase();
+    let mut used = PromptUse {
+        captions: lower.contains("{captions}") || lower.contains("{inputs}"),
+        tags: lower.contains("{tags}"),
+        previous: lower.contains("{previous}") || lower.contains("{last}"),
+        steps: Vec::new(),
+    };
+    let mut rest = lower.as_str();
+    while let Some(at) = rest.find("{step") {
+        rest = &rest[at + 5..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if !digits.is_empty() && rest[digits.len()..].starts_with('}') {
+            if let Ok(number) = digits.parse() {
+                used.steps.push(number);
+            }
+        }
+    }
+    used
+}
+
+/// The earlier steps (1-based) that step `number` really reads: its valid
+/// picks, or every earlier step when it picks none.
+fn effective_inputs(step: &CaptionSettings, number: u32) -> Vec<u32> {
+    if step.input_steps.is_empty() {
+        (1..number).collect()
+    } else {
+        step.input_steps
+            .iter()
+            .copied()
+            .filter(|picked| *picked < number)
+            .collect()
+    }
+}
+
+/// Check every step's use of tags and merged captions. `result[i]` holds the
+/// hints for step `i + 1`: warnings for setups that will not work as meant
+/// and a confirmation line when the step reads earlier outputs properly.
+pub fn check_chain(steps: &[CaptionSettings]) -> Vec<Vec<Hint>> {
+    let warn = |text: String| Hint { warn: true, text };
+    let note = |text: String| Hint { warn: false, text };
+    let mut result = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let number = index as u32 + 1;
+        let used = prompt_use(&step.prompt);
+        let inputs = effective_inputs(step, number);
+        let mut hints = Vec::new();
+        let reads_anything = used.captions || used.previous || !used.steps.is_empty();
+        if number == 1 && (reads_anything || !step.input_steps.is_empty()) {
+            hints.push(warn(
+                "The first step has no earlier outputs; {captions}, {previous} and {stepN} will be empty.".into(),
+            ));
+        } else {
+            if used.captions && inputs.is_empty() {
+                hints.push(warn(
+                    "{captions} has nothing to read: none of the picked steps comes before this one.".into(),
+                ));
+            }
+            let picked_tagger = inputs
+                .iter()
+                .any(|n| steps.get(*n as usize - 1).is_some_and(is_tagger));
+            if used.tags && !step.input_steps.is_empty() && !picked_tagger {
+                hints.push(warn(
+                    "{tags} reads the caption file's tags: none of the picked steps is a tagger."
+                        .into(),
+                ));
+            }
+            if !step.input_steps.is_empty()
+                && !used.captions
+                && !used.tags
+                && !used.previous
+                && used.steps.is_empty()
+            {
+                hints.push(warn(
+                    "Inputs are ticked but the prompt never uses {captions} or {tags}; choose a Prompt recipe.".into(),
+                ));
+            }
+            for wanted in &used.steps {
+                if *wanted == 0 || *wanted >= number {
+                    hints.push(warn(format!(
+                        "{{step{wanted}}} is not an earlier step, so it will be empty."
+                    )));
+                }
+            }
+            if used.captions && !inputs.is_empty() {
+                let list: Vec<String> = inputs.iter().map(u32::to_string).collect();
+                hints.push(note(format!(
+                    "Merges the captions of step(s) {}.",
+                    list.join(", ")
+                )));
+            }
+            if used.tags && !step.input_steps.is_empty() && picked_tagger {
+                let list: Vec<String> = inputs
+                    .iter()
+                    .filter(|n| steps.get(**n as usize - 1).is_some_and(is_tagger))
+                    .map(u32::to_string)
+                    .collect();
+                hints.push(note(format!(
+                    "Reads the tags of step(s) {}.",
+                    list.join(", ")
+                )));
+            }
+        }
+        // A helper whose output goes nowhere.
+        let hidden = CaptionPosition::from_str_opt(&step.caption_position)
+            == Some(CaptionPosition::DoNotAdd);
+        if hidden {
+            let read_later = steps
+                .iter()
+                .enumerate()
+                .skip(index + 1)
+                .any(|(later, other)| {
+                    let later_number = later as u32 + 1;
+                    let other_use = prompt_use(&other.prompt);
+                    let reads = effective_inputs(other, later_number).contains(&number);
+                    (reads && (other_use.captions || (other_use.tags && is_tagger(step))))
+                        || other_use.steps.contains(&number)
+                        || (other_use.previous && later_number == number + 1)
+                });
+            if !read_later {
+                hints.push(warn(
+                    "Output is kept out of the caption file and no later step reads it.".into(),
+                ));
+            }
+        }
+        result.push(hints);
+    }
+    result
+}
+
+/// Every warning of [`check_chain`] as `Step N: ...`, for the run log.
+pub fn chain_warnings(steps: &[CaptionSettings]) -> Vec<String> {
+    check_chain(steps)
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, hints)| {
+            hints
+                .into_iter()
+                .filter(|hint| hint.warn)
+                .map(move |hint| format!("Step {}: {}", index + 1, hint.text))
+        })
+        .collect()
+}
+
 /// Tick or untick one earlier step as an input. The list stays sorted and
 /// without repeats.
 pub fn toggle_input(inputs: &mut Vec<u32>, number: u32, on: bool) {
@@ -666,6 +828,19 @@ fn step_editor(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize, running: bo
             ui.data_mut(|data| data.insert_temp(pick_id, pick));
         });
     });
+    // Indications: what this step reads, and anything that will not work.
+    let hints = check_chain(&app.chain.steps)
+        .into_iter()
+        .nth(index)
+        .unwrap_or_default();
+    for hint in hints {
+        let (mark, color) = if hint.warn {
+            ("\u{26A0}", egui::Color32::from_rgb(230, 160, 40))
+        } else {
+            ("\u{2714}", egui::Color32::from_rgb(90, 190, 110))
+        };
+        ui.label(egui::RichText::new(format!("{mark} {}", hint.text)).color(color));
+    }
 }
 
 /// Base prompt for a step from the prompt template library (target model +
@@ -813,15 +988,17 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                         .max_height(160.0)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            let checks = check_chain(&app.chain.steps);
                             for (index, step) in app.chain.steps.iter().enumerate() {
                                 let selected = app.chain.selected_step == Some(index);
+                                let mut text = describe_step(step, index + 1);
+                                if checks[index].iter().any(|hint| hint.warn) {
+                                    text.push_str("  \u{26A0}");
+                                }
                                 if ui
                                     .add_enabled(
                                         !running,
-                                        egui::Button::selectable(
-                                            selected,
-                                            describe_step(step, index + 1),
-                                        ),
+                                        egui::Button::selectable(selected, text),
                                     )
                                     .clicked()
                                 {
@@ -1243,6 +1420,61 @@ mod tests {
         assert_eq!(apply_recipe("  ", 1, true), RECIPES[1].1);
         let tags = apply_recipe(template, 1, true);
         assert!(tags.contains("{tags}"));
+    }
+
+    #[test]
+    fn check_chain_confirms_a_working_tags_and_merge_chain() {
+        let mut tag_to_prose = step(
+            "remote",
+            tg_caption::prompt_templates::TAGS_TO_PROSE_PROMPT,
+            "Do not add to tags",
+        );
+        tag_to_prose.input_steps = vec![1];
+        let mut merge = step(
+            "remote",
+            tg_caption::prompt_templates::MERGE_PROMPT,
+            "Insert after last tag",
+        );
+        merge.input_steps = vec![2];
+        let steps = vec![
+            step("wd_tagger", "", "Do not add to tags"),
+            tag_to_prose,
+            merge,
+        ];
+        let hints = check_chain(&steps);
+        assert!(hints.iter().flatten().all(|hint| !hint.warn), "{hints:?}");
+        assert_eq!(hints[1][0].text, "Reads the tags of step(s) 1.");
+        assert_eq!(hints[2][0].text, "Merges the captions of step(s) 2.");
+        assert!(chain_warnings(&steps).is_empty());
+    }
+
+    #[test]
+    fn check_chain_flags_broken_setups() {
+        let mut no_tagger = step("remote", "Use {tags}", "Insert after last tag");
+        no_tagger.input_steps = vec![1];
+        let mut unused = step("remote", "Describe it.", "Insert after last tag");
+        unused.input_steps = vec![1];
+        let steps = vec![
+            step(
+                "remote",
+                "Look at {captions} and {step2}",
+                "Do not add to tags",
+            ),
+            no_tagger,
+            unused,
+        ];
+        let hints = check_chain(&steps);
+        let first: Vec<&str> = hints[0].iter().map(|h| h.text.as_str()).collect();
+        assert!(first
+            .iter()
+            .any(|t| t.starts_with("The first step has no earlier")));
+        assert!(first.iter().any(|t| t.contains("no later step reads it")));
+        assert!(hints[1]
+            .iter()
+            .any(|h| h.warn && h.text.contains("none of the picked steps is a tagger")));
+        assert!(hints[2]
+            .iter()
+            .any(|h| h.warn && h.text.contains("never uses {captions}")));
     }
 
     #[test]

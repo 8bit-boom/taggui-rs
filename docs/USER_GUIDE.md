@@ -539,6 +539,16 @@ one from the drop-down:
 * **Describe with tags as hints** - uses `{tags}` as hints the model may
   ignore when they do not match the image.
 
+**Checks.** The editor tells you whether a step uses tags and merged captions
+properly. A green check says what the step reads ("Merges the captions of
+step(s) 1, 2", "Reads the tags of step(s) 1"). An orange warning, also shown as
+a warning sign in the step list and logged when the chain starts, points out
+setups that will not work: variables used in the first step, `{captions}` with
+no earlier step to read, `{tags}` with picks that include no tagger (so it
+reads the caption file), inputs ticked but a prompt that never uses
+`{captions}` or `{tags}`, a `{stepN}` that is not an earlier step, and a
+"Do not add" step that no later step reads.
+
 **Prompt template picker.** The editor has the same prompt template library as
 the Auto-Captioner (target model, purpose, captioning model). Choose them and
 press **Use as prompt** to set the step's prompt, with no need to leave the
