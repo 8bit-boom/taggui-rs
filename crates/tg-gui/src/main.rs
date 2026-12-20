@@ -42,13 +42,10 @@ fn main() -> Result<(), eframe::Error> {
         log_dir = %logging::log_dir().display(),
         "taggui-rs starting"
     );
-    let settings = match Settings::load(&default_config_path()) {
-        Ok(settings) => settings,
-        Err(error) => {
-            tracing::warn!(%error, "settings could not be loaded; using defaults");
-            Settings::default()
-        }
-    };
+    let (settings, settings_warning) = Settings::load_or_backup(&default_config_path());
+    if let Some(warning) = &settings_warning {
+        tracing::warn!("{warning}");
+    }
     let window_size = settings.window_size.unwrap_or([1400.0, 900.0]);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -67,6 +64,9 @@ fn main() -> Result<(), eframe::Error> {
                 "Log files are in: {}  (toolbar > Open logs)",
                 logging::log_dir().display()
             ));
+            if let Some(warning) = settings_warning {
+                app.log(warning);
+            }
             if previous_crashed {
                 app.log(format!(
                     "The previous session ended unexpectedly. Details (if any) are in {} - \

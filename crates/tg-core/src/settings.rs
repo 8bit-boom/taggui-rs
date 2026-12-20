@@ -236,13 +236,68 @@ impl Settings {
         toml::from_str(&text)
     }
 
+    /// Writes the settings atomically: the text goes to a sibling
+    /// `<file name>.tmp` first, which is then renamed over `path`, so a crash
+    /// mid-write never leaves a truncated config file behind.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let text = toml::to_string_pretty(self).expect("settings serialize as TOML");
-        std::fs::write(path, text)
+        let tmp = path_with_suffix(path, ".tmp");
+        let result = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
     }
+
+    /// Loads settings for startup. A missing or empty file gives defaults.
+    /// A file that fails to parse is renamed to `<file name>.bad-<unix
+    /// seconds>` (so the next save cannot overwrite it) and defaults are
+    /// used; the returned string is a one-line warning for the user.
+    pub fn load_or_backup(path: &Path) -> (Settings, Option<String>) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return (Settings::default(), None);
+            }
+            Err(error) => return Self::back_up_corrupt(path, &error.to_string()),
+        };
+        if text.trim().is_empty() {
+            return (Settings::default(), None);
+        }
+        match toml::from_str::<Settings>(&text) {
+            Ok(settings) => (settings, None),
+            Err(error) => Self::back_up_corrupt(path, &error.to_string()),
+        }
+    }
+
+    fn back_up_corrupt(path: &Path, error: &str) -> (Settings, Option<String>) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0);
+        let backup = path_with_suffix(path, &format!(".bad-{stamp}"));
+        let message = if std::fs::rename(path, &backup).is_ok() {
+            format!(
+                "The settings file could not be read ({error}); it was saved as {} and defaults are used.",
+                backup.display()
+            )
+        } else {
+            format!(
+                "The settings file could not be read ({error}) and could not be backed up; defaults are used."
+            )
+        };
+        (Settings::default(), Some(message))
+    }
+}
+
+/// `path` with `suffix` appended to its file name, in the same directory.
+fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
 }
 
 /// The default config file path for this platform.
@@ -301,6 +356,61 @@ mod tests {
         let loaded = Settings::load(&path).unwrap();
         assert_eq!(loaded, settings);
         assert_eq!(loaded.model_chains["wd then qwen"].len(), 2);
+    }
+
+    #[test]
+    fn save_leaves_no_tmp_file_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Settings::default().save(&path).unwrap();
+        assert!(path.exists());
+        assert!(!dir.path().join("config.toml.tmp").exists());
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1);
+    }
+
+    #[test]
+    fn corrupt_file_is_backed_up_and_defaults_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "this is = not [valid").unwrap();
+        let (loaded, warning) = Settings::load_or_backup(&path);
+        assert_eq!(loaded, Settings::default());
+        let warning = warning.expect("a warning for a corrupt file");
+        assert!(warning.contains("config.toml.bad-"));
+        assert!(!path.exists());
+        let backups: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("config.toml.bad-"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+    }
+
+    #[test]
+    fn valid_file_loads_without_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let settings = Settings {
+            font_size: 22,
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        let (loaded, warning) = Settings::load_or_backup(&path);
+        assert_eq!(loaded, settings);
+        assert!(warning.is_none());
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn missing_file_yields_defaults_without_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let (loaded, warning) = Settings::load_or_backup(&dir.path().join("config.toml"));
+        assert_eq!(loaded, Settings::default());
+        assert!(warning.is_none());
     }
 
     #[test]
