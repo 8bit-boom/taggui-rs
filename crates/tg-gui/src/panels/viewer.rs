@@ -1,0 +1,114 @@
+use super::*;
+
+/// Center panel: the image viewer with scroll-zoom and drag-pan.
+pub fn viewer(ctx: &egui::Context, app: &mut TagGuiApp) {
+    egui::CentralPanel::default().show(ctx, |ui| {
+        let Some(selected) = app.selected else {
+            ui.centered_and_justified(|ui| {
+                ui.label("Open a folder to start");
+            });
+            return;
+        };
+        let available = ui.available_size();
+        let Some((loaded_index, handle)) = &app.viewer_image else {
+            ui.centered_and_justified(|ui| {
+                ui.spinner();
+                ui.label("Loading image...");
+            });
+            return;
+        };
+        if *loaded_index != selected {
+            ui.centered_and_justified(|ui| {
+                ui.spinner();
+                ui.label("Loading image...");
+            });
+            return;
+        }
+        let image_size = handle.size_vec2();
+        let fit_scale = (available.x / image_size.x.max(1.0))
+            .min(available.y / image_size.y.max(1.0))
+            .min(1.0);
+        let scale = fit_scale * app.zoom;
+        let target_size = Vec2::new(image_size.x * scale, image_size.y * scale);
+        let (rect, response) =
+            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        // Zoom with the scroll wheel, keeping the point under the cursor fixed.
+        let scroll = ctx.input(|input| input.raw_scroll_delta.y);
+        if response.hovered() && scroll != 0.0 {
+            let old_zoom = app.zoom;
+            let new_zoom = (old_zoom * (1.0 + scroll / 600.0)).clamp(0.05, 20.0);
+            if let Some(pointer) = response.hover_pos() {
+                app.pan = zoom_pan(app.pan, pointer - rect.center(), new_zoom / old_zoom);
+            }
+            app.zoom = new_zoom;
+        }
+        // Pan with dragging.
+        if response.dragged() {
+            app.pan += response.drag_delta();
+        }
+        // Double-click or `F`: fit to the window. `1`: actual size (100%).
+        let typing = ctx.wants_keyboard_input();
+        let (fit_key, actual_key) = ctx.input(|input| {
+            (
+                input.key_pressed(egui::Key::F) && !input.modifiers.any(),
+                input.key_pressed(egui::Key::Num1) && !input.modifiers.any(),
+            )
+        });
+        if response.double_clicked() || (fit_key && !typing) {
+            app.zoom = 1.0;
+            app.pan = Vec2::ZERO;
+        } else if actual_key && !typing {
+            app.zoom = (1.0 / fit_scale.max(f32::EPSILON)).clamp(0.05, 20.0);
+            app.pan = Vec2::ZERO;
+        }
+        let center = rect.center() + app.pan;
+        let draw_rect = egui::Rect::from_center_size(center, target_size);
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        ui.painter()
+            .image(handle.id(), draw_rect, uv, Color32::WHITE);
+        // Status overlay: size and zoom, so the view state is never a guess.
+        let name = app.images[selected]
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let overlay = format!(
+            "{name}  {}x{}  {:.0}%   (double-click or F: fit, 1: 100%)",
+            image_size.x as u32,
+            image_size.y as u32,
+            scale * 100.0
+        );
+        ui.painter().text(
+            rect.left_bottom() + Vec2::new(8.0, -8.0),
+            egui::Align2::LEFT_BOTTOM,
+            overlay,
+            egui::FontId::proportional(12.0),
+            ui.visuals().weak_text_color(),
+        );
+    });
+}
+
+/// New pan after zooming by `ratio` about `cursor` (relative to the view
+/// centre), so the image point under the cursor stays put.
+pub fn zoom_pan(pan: Vec2, cursor: Vec2, ratio: f32) -> Vec2 {
+    cursor - (cursor - pan) * ratio
+}
+
+#[cfg(test)]
+mod viewer_tests {
+    use super::*;
+
+    #[test]
+    fn zoom_about_cursor_keeps_that_point_fixed() {
+        // Image point under the cursor: (cursor - pan) / zoom is invariant.
+        let pan = Vec2::new(10.0, -5.0);
+        let cursor = Vec2::new(100.0, 40.0);
+        let (old_zoom, new_zoom) = (1.0f32, 2.5f32);
+        let new_pan = zoom_pan(pan, cursor, new_zoom / old_zoom);
+        let before = (cursor - pan) / old_zoom;
+        let after = (cursor - new_pan) / new_zoom;
+        assert!((before - after).length() < 1e-4);
+        // Zooming at the centre with no pan changes nothing.
+        assert_eq!(zoom_pan(Vec2::ZERO, Vec2::ZERO, 3.0), Vec2::ZERO);
+    }
+}
