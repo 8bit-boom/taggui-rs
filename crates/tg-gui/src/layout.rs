@@ -45,6 +45,29 @@ pub fn clamp_window_size(size: [f32; 2]) -> [f32; 2] {
     ]
 }
 
+/// The window width from which the secondary tool buttons sit inline in the
+/// top bar; narrower windows put them in one "Tools" menu instead.
+pub const TOOLS_INLINE_MIN_WIDTH: f32 = 1250.0;
+
+/// Whether the top bar's secondary tool buttons fit inline for a window of
+/// `available_width` points. Non-finite widths count as wide enough.
+pub fn tools_inline(available_width: f32) -> bool {
+    !available_width.is_finite() || available_width >= TOOLS_INLINE_MIN_WIDTH
+}
+
+/// Width of the top bar's filter box: a quarter of the window, kept between
+/// 120 and 320 points. Non-finite widths give 240.
+pub fn filter_width(available_width: f32) -> f32 {
+    if !available_width.is_finite() {
+        return 240.0;
+    }
+    (available_width * 0.25).clamp(120.0, 320.0)
+}
+
+/// The narrowest window at which the top bar still shows the folder path and
+/// the counter's trailing "images" word.
+pub const TOP_BAR_FULL_MIN_WIDTH: f32 = 700.0;
+
 /// The narrowest the central image viewer may get before it shows a hint
 /// instead of the image, in points.
 pub const VIEWER_MIN_WIDTH: f32 = 260.0;
@@ -259,5 +282,24 @@ mod tests {
         assert_eq!(visible_side_min_total(false, false, false), 150.0);
         assert_eq!(visible_side_min_total(true, true, true), 740.0);
         assert_eq!(visible_side_min_total(false, true, false), 370.0);
+    }
+
+    #[test]
+    fn tools_inline_threshold() {
+        assert!(!tools_inline(1249.9));
+        assert!(tools_inline(1250.0));
+        assert!(tools_inline(f32::NAN));
+        assert!(tools_inline(f32::INFINITY));
+        assert!(!tools_inline(800.0));
+    }
+
+    #[test]
+    fn filter_width_clamps() {
+        assert_eq!(filter_width(0.0), 120.0);
+        assert_eq!(filter_width(-100.0), 120.0);
+        assert_eq!(filter_width(800.0), 200.0);
+        assert_eq!(filter_width(4000.0), 320.0);
+        assert_eq!(filter_width(f32::NAN), 240.0);
+        assert_eq!(filter_width(f32::INFINITY), 240.0);
     }
 }

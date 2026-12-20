@@ -21,8 +21,69 @@ fn hint_label(ui: &mut egui::Ui, text: &str, tip: &str) {
         .on_hover_text(tip);
 }
 
-/// Top bar: folder opening, the filter input, and counters.
+/// The secondary top-bar actions. They sit inline on wide windows and go
+/// into one "Tools" menu on narrow ones; both use [`run_tool`].
+#[derive(Clone, Copy)]
+enum ToolAction {
+    Convert,
+    Logs,
+    Health,
+    Duplicates,
+    Review,
+    Compare,
+}
+
+const TOOL_ACTIONS: [ToolAction; 6] = [
+    ToolAction::Convert,
+    ToolAction::Logs,
+    ToolAction::Health,
+    ToolAction::Duplicates,
+    ToolAction::Review,
+    ToolAction::Compare,
+];
+
+impl ToolAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Convert => "Convert Images...",
+            Self::Logs => "Open logs",
+            Self::Health => "Health...",
+            Self::Duplicates => "Duplicates...",
+            Self::Review => "Review...",
+            Self::Compare => "Compare Prompts...",
+        }
+    }
+
+    fn hover(self) -> String {
+        match self {
+            Self::Convert => "Batch-convert images to another format.".to_owned(),
+            Self::Logs => crate::logging::log_dir().display().to_string(),
+            Self::Health => "Report possible dataset problems (missing captions, tag counts, small or odd-shaped images). Changes nothing.".to_owned(),
+            Self::Duplicates => "Find near-duplicate images by comparing their appearance. Changes nothing.".to_owned(),
+            Self::Review => "Step through the images one by one, approving or flagging their captions. Changes nothing.".to_owned(),
+            Self::Compare => "Caption the same images with two prompts and compare the results.".to_owned(),
+        }
+    }
+}
+
+/// Runs a secondary top-bar action.
+fn run_tool(app: &mut TagGuiApp, action: ToolAction) {
+    match action {
+        ToolAction::Convert => crate::convert::open(app),
+        ToolAction::Logs => crate::logging::open_log_dir(),
+        ToolAction::Health => app.health_open = true,
+        ToolAction::Duplicates => app.dupes_open = true,
+        ToolAction::Review => app.review_open = true,
+        ToolAction::Compare => crate::compare::open(app),
+    }
+}
+
+/// Top bar: folder opening, the filter input, and counters. Narrow windows
+/// move the secondary tools into a "Tools" menu and drop the folder path.
 pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
+    let width = ctx.content_rect().width();
+    let inline_tools = crate::layout::tools_inline(width);
+    let full_width = width >= crate::layout::TOP_BAR_FULL_MIN_WIDTH;
     egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
         ui.horizontal(|ui| {
             if ui
@@ -60,52 +121,34 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
             {
                 app.settings_open = true;
             }
-            if ui
-                .button("Convert Images...")
-                .on_hover_text("Batch-convert images to another format.")
-                .clicked()
-            {
-                crate::convert::open(app);
-            }
-            if ui
-                .button("Open logs")
-                .on_hover_text(crate::logging::log_dir().display().to_string())
-                .clicked()
-            {
-                crate::logging::open_log_dir();
-            }
-            if ui
-                .button("Health...")
-                .on_hover_text("Report possible dataset problems (missing captions, tag counts, small or odd-shaped images). Changes nothing.")
-                .clicked()
-            {
-                app.health_open = true;
-            }
-            if ui
-                .button("Duplicates...")
-                .on_hover_text("Find near-duplicate images by comparing their appearance. Changes nothing.")
-                .clicked()
-            {
-                app.dupes_open = true;
-            }
-            if ui
-                .button("Review...")
-                .on_hover_text("Step through the images one by one, approving or flagging their captions. Changes nothing.")
-                .clicked()
-            {
-                app.review_open = true;
-            }
-            if ui
-                .button("Compare Prompts...")
-                .on_hover_text("Caption the same images with two prompts and compare the results.")
-                .clicked()
-            {
-                crate::compare::open(app);
+            if inline_tools {
+                for action in TOOL_ACTIONS {
+                    if ui
+                        .button(action.label())
+                        .on_hover_text(action.hover())
+                        .clicked()
+                    {
+                        run_tool(app, action);
+                    }
+                }
+            } else {
+                ui.menu_button("Tools", |ui| {
+                    for action in TOOL_ACTIONS {
+                        if ui
+                            .button(action.label())
+                            .on_hover_text(action.hover())
+                            .clicked()
+                        {
+                            run_tool(app, action);
+                            ui.close();
+                        }
+                    }
+                });
             }
             let filter_response = ui.add(
                 egui::TextEdit::singleline(&mut app.filter_text)
                     .hint_text("Filter images (e.g. tags:>3 AND ext:png)")
-                    .desired_width(280.0),
+                    .desired_width(crate::layout::filter_width(width)),
             );
             if std::mem::take(&mut app.focus_filter) {
                 filter_response.request_focus();
@@ -120,9 +163,26 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
             ui.separator();
             let total = app.images.len();
             let visible = app.visible_indices.len();
-            ui.label(format!("{visible} / {total} images"));
-            if let Some(folder) = &app.folder {
-                ui.label(folder.display().to_string());
+            let counter = if full_width {
+                format!("{visible} / {total} images")
+            } else {
+                format!("{visible} / {total}")
+            };
+            let folder_text = app
+                .folder
+                .as_ref()
+                .map(|folder| folder.display().to_string());
+            let counter_response = ui.add(egui::Label::new(counter).sense(egui::Sense::hover()));
+            if let Some(full) = &folder_text {
+                counter_response.on_hover_text(full);
+            }
+            if let (true, Some(full)) = (full_width, folder_text) {
+                ui.add(
+                    egui::Label::new(full.as_str())
+                        .truncate()
+                        .sense(egui::Sense::hover()),
+                )
+                .on_hover_text(full);
             }
         });
     });
