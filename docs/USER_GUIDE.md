@@ -266,6 +266,17 @@ Each backend remembers its own settings.
   `{tags}` (the image's current tags), `{name}` (file name), `{folder}` or
   `{directory}`. They are expanded per image, so a chain step can see the
   tags that an earlier step wrote.
+* **Model chain variables** (only inside a [model chain](#12-model-chains)):
+  * `{step1}`, `{step2}`, ... - the caption that step 1, step 2, ... produced
+    for this image. `{step0}` and numbers past the last step are empty; a
+    bare `{step}` is left as text.
+  * `{previous}` or `{last}` - the caption of the most recent step (empty if
+    that step produced nothing for this image).
+  * `{captions}` - every earlier non-empty caption, one per paragraph, labelled
+    with its step number and model: `Caption 1 (WD tagger): 1girl, smile`.
+  * Outside a chain these expand to empty text.
+  * Escape a literal brace with a backslash, as with the other variables:
+    `\{step1\}`.
 * **Prompt template**: ready-made prompts for a target image model; see
   [section 10](#10-prompt-templates).
 * **Max tokens**: the longest caption to generate.
@@ -481,6 +492,46 @@ are asked whether to continue with the next step. **Cancel Chain** stops it.
 Between steps the app keeps the loaded model in memory when the next step uses
 the same model, which saves the load time. It frees it when the chain ends or
 the next step needs a different model.
+
+### Merging several models into one caption
+
+A chain step can read the captions that the earlier steps produced for the same
+image (see the variables in [section 9](#the-common-settings)). That lets a final
+step combine them into one caption, so the intermediate captions never have to
+be saved.
+
+Worked example - four steps, three of them only feed the last one:
+
+1. Step 1: **WD Tagger**, caption position *Do not add*.
+2. Step 2: **Qwen3-VL**, any prompt you like, caption position *Do not add*.
+3. Step 3: **JoyCaption**, any prompt you like, caption position *Do not add*.
+4. Step 4: the final model, with the prompt from **Use merge prompt** (in the
+   Model Chains window), caption position *Overwrite all tags*.
+
+The merge prompt contains `{captions}`, so step 4 sees "Caption 1 (WD tagger):
+...", "Caption 2 (Qwen3-VL): ...", "Caption 3 (JoyCaption): ..." for each image,
+looks at the image itself, and writes one caption. Only step 4 is saved. A
+step with *Do not add* still runs and its output is still available to later
+steps; it only leaves the sidecar untouched.
+
+Notes:
+
+* **Use merge prompt** fills the Auto-Captioner prompt box; it does not add a
+  step. Change the step's model and position as you like.
+* Models are reused between steps when the next step uses the same model (see
+  above), so a merge chain that calls one model twice loads it once.
+* A variable reads each image's own earlier outputs, so a step that failed for
+  one image simply leaves that image's slot empty for later steps.
+
+**Tags to prose** is a two-step recipe:
+
+1. Step 1: **WD Tagger**, caption position *Overwrite all tags*. The tags must
+   be written to the sidecar, because `{tags}` is read from there.
+2. Step 2: any language model, with the prompt from **Use tags-to-prose
+   prompt** (it contains `{tags}`), caption position *Overwrite all tags*.
+
+Step 2 replaces the tag list with the prose, so the sidecar ends up holding
+only the description.
 
 ## 13. Comparing prompts and models
 

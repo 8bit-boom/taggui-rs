@@ -4,7 +4,7 @@
 //! methods on `TagGuiApp`), parameterized by a `CaptionSettings` snapshot
 //! instead of live app fields so a run keeps the settings it started with.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -15,6 +15,7 @@ use tg_caption::client::{caption_image_with_retry, EndpointConfig, GenerationPar
 use tg_caption::local::{self, LocalModelConfig};
 use tg_caption::wd_tagger::WdTaggerSettings;
 use tg_core::postprocess::{validate_caption, PostProcess};
+use tg_core::prompt_vars::StepOutput;
 use tg_core::settings::CaptionSettings;
 
 use crate::app::CaptionResult;
@@ -30,6 +31,9 @@ pub struct RunOptions<'a> {
     /// Leave the loaded model in memory afterwards so the next chain step
     /// can reuse it (the caller releases it when the chain ends).
     pub keep_models_loaded: bool,
+    /// Earlier model-chain steps' captions per image, for `{step1}`,
+    /// `{previous}`, `{captions}` ... in the prompt. `None` outside chains.
+    pub step_outputs: Option<Arc<HashMap<PathBuf, Vec<StepOutput>>>>,
 }
 
 pub struct RunStart {
@@ -43,9 +47,18 @@ pub struct RunStart {
 /// Expand `{tags}` / `{name}` / `{folder}` for one image. Tags come from
 /// the sidecar on disk, so a model-chain step sees the previous step's
 /// output.
-fn image_prompt(template: &str, path: &Path, separator: &str) -> String {
+fn image_prompt(
+    template: &str,
+    path: &Path,
+    separator: &str,
+    step_outputs: Option<&HashMap<PathBuf, Vec<StepOutput>>>,
+) -> String {
     let tags = tg_core::sidecar::read_tags(path, separator).unwrap_or_default();
-    tg_core::prompt_vars::replace_template_variables(template, &tags, path)
+    let steps = step_outputs
+        .and_then(|outputs| outputs.get(path))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    tg_core::prompt_vars::replace_template_variables_with_steps(template, &tags, path, steps)
 }
 
 /// Post-process a model reply. When reasoning is being kept, split it off,
@@ -124,6 +137,7 @@ pub fn spawn_caption_run(
         max_retries: 2,
     };
     let targets = options.targets;
+    let step_outputs = options.step_outputs;
     let mut log_lines = Vec::new();
     let workers: Vec<JoinHandle<()>> = match settings.backend.as_str() {
         "local" => {
@@ -218,7 +232,9 @@ pub fn spawn_caption_run(
                     &|index| {
                         paths
                             .get(&index)
-                            .map(|path| image_prompt(&prompt, path, &separator))
+                            .map(|path| {
+                                image_prompt(&prompt, path, &separator, step_outputs.as_deref())
+                            })
                             .unwrap_or_else(|| prompt.clone())
                     },
                     &params,
@@ -344,6 +360,7 @@ pub fn spawn_caption_run(
                     let prompt = prompt.clone();
                     let separator = separator.clone();
                     let post = post.clone();
+                    let step_outputs = step_outputs.clone();
                     std::thread::spawn(move || loop {
                         if cancel.load(Ordering::Relaxed) {
                             return;
@@ -352,7 +369,8 @@ pub fn spawn_caption_run(
                             return;
                         };
                         let started = std::time::Instant::now();
-                        let prompt = image_prompt(&prompt, &path, &separator);
+                        let prompt =
+                            image_prompt(&prompt, &path, &separator, step_outputs.as_deref());
                         let (caption, error) = match caption_image_with_retry(
                             &config, &path, &prompt, &params, &cancel,
                         ) {
@@ -498,5 +516,39 @@ mod tests {
             ),
             Ok(String::from("A sorry-looking dog"))
         );
+    }
+
+    #[test]
+    fn image_prompt_expands_earlier_chain_steps_for_that_image() {
+        use tg_core::prompt_vars::StepOutput;
+        // No sidecar exists for this path, so tags read as empty.
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("img.png");
+        let other = dir.path().join("other.png");
+        let mut outputs: HashMap<PathBuf, Vec<StepOutput>> = HashMap::new();
+        outputs.insert(
+            image.clone(),
+            vec![
+                StepOutput {
+                    label: "WD tagger".into(),
+                    text: "1girl".into(),
+                },
+                StepOutput {
+                    label: "Qwen".into(),
+                    text: "A girl.".into(),
+                },
+            ],
+        );
+        assert_eq!(
+            image_prompt("{step1} | {previous}", &image, ",", Some(&outputs)),
+            "1girl | A girl."
+        );
+        assert_eq!(
+            image_prompt("{captions}", &image, ",", Some(&outputs)),
+            "Caption 1 (WD tagger): 1girl\n\nCaption 2 (Qwen): A girl."
+        );
+        // Another image has no outputs; normal runs pass no map at all.
+        assert_eq!(image_prompt("[{step1}]", &other, ",", Some(&outputs)), "[]");
+        assert_eq!(image_prompt("[{step1}]", &image, ",", None), "[]");
     }
 }

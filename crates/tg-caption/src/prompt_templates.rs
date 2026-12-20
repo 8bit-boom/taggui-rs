@@ -11,6 +11,13 @@
 
 use std::collections::HashMap;
 
+/// Model-chain prompt for a final step that merges the captions of all
+/// earlier steps (`{captions}`, see `tg_core::prompt_vars`) with the image.
+pub const MERGE_PROMPT: &str = "You are given an image and several captions of it written by different models:\n\n{captions}\n\nLook at the image yourself, then write ONE final caption that combines every detail that is actually visible in the image. Trust the image over the captions when they disagree, drop anything the image does not show, and do not repeat yourself. Use natural, fluent language. Respond with only the final caption - no preamble, no list, no commentary.";
+
+/// Model-chain prompt that turns WD tagger output (`{tags}`) into prose.
+pub const TAGS_TO_PROSE_PROMPT: &str = "These tags were produced by an image tagger: {tags}\n\nLook at the image and write a detailed natural-language description of it that includes everything the tags say that is actually visible. Do not just list the tags. Respond with only the description.";
+
 /// `PROMPT_TEMPLATE_PURPOSES`
 pub const PURPOSES: [&str; 17] = [
     "General",

@@ -11,12 +11,14 @@
 //! this GUI has a single selection, so the chain runs over the visible
 //! (filter-passing) images captured when the run starts.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use tg_core::prompt_vars::StepOutput;
 use tg_core::settings::CaptionSettings;
 use tg_core::tags::CaptionPosition;
 
@@ -43,6 +45,9 @@ pub struct ChainState {
     pub canceling: bool,
     pub step_index: usize,
     targets: Vec<(usize, PathBuf)>,
+    /// Finished steps' captions per image (index = step - 1), handed to
+    /// later steps for `{step1}`, `{previous}`, `{captions}`.
+    pub step_outputs: HashMap<PathBuf, Vec<StepOutput>>,
     cancel: Arc<AtomicBool>,
     receiver: Option<Receiver<CaptionResult>>,
     workers: Vec<JoinHandle<()>>,
@@ -73,21 +78,7 @@ impl ChainState {
 /// The Rust snapshot has no `model_id` combo; the backend/model fields
 /// identify the step instead.
 pub fn describe_step(step: &CaptionSettings, number: usize) -> String {
-    let model = match step.backend.as_str() {
-        "local" => Path::new(step.local_model_path.trim())
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .filter(|stem| !stem.is_empty())
-            .unwrap_or_else(|| "local model".to_string()),
-        "wd_tagger" => "WD tagger".to_string(),
-        _ => {
-            if step.api_model_name.trim().is_empty() {
-                "remote API".to_string()
-            } else {
-                step.api_model_name.clone()
-            }
-        }
-    };
+    let model = step_label(step);
     let mut prompt: String = step
         .prompt
         .trim()
@@ -102,6 +93,59 @@ pub fn describe_step(step: &CaptionSettings, number: usize) -> String {
         description.push_str(&format!(" - \"{prompt}\""));
     }
     description
+}
+
+/// Short name of the model a step runs (no position or prompt). It labels
+/// the step's output for `{captions}`.
+pub fn step_label(step: &CaptionSettings) -> String {
+    match step.backend.as_str() {
+        "local" => Path::new(step.local_model_path.trim())
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or_else(|| "local model".to_string()),
+        "wd_tagger" => "WD tagger".to_string(),
+        _ => {
+            if step.api_model_name.trim().is_empty() {
+                "remote API".to_string()
+            } else {
+                step.api_model_name.clone()
+            }
+        }
+    }
+}
+
+/// Make sure every target's output list has an entry for each step before
+/// `step_index` (empty text where the step produced nothing for the image),
+/// so `{stepN}` numbering stays aligned with the step numbers.
+pub fn pad_to_step(outputs: &mut Vec<StepOutput>, step_index: usize) {
+    if outputs.len() < step_index {
+        outputs.resize_with(step_index, || StepOutput {
+            label: String::new(),
+            text: String::new(),
+        });
+    }
+}
+
+/// Record the caption step `step_index` (0-based) produced for an image.
+pub fn record_step_output(
+    map: &mut HashMap<PathBuf, Vec<StepOutput>>,
+    path: &Path,
+    step_index: usize,
+    label: &str,
+    text: &str,
+) {
+    let outputs = map.entry(path.to_path_buf()).or_default();
+    pad_to_step(outputs, step_index);
+    let entry = StepOutput {
+        label: label.to_string(),
+        text: text.to_string(),
+    };
+    if outputs.len() == step_index {
+        outputs.push(entry);
+    } else {
+        outputs[step_index] = entry;
+    }
 }
 
 /// Python `step_finished` branch matrix (pure for testing).
@@ -170,6 +214,7 @@ pub fn begin_run(app: &mut TagGuiApp) {
     let state = &mut app.chain;
     state.targets = targets;
     state.step_index = 0;
+    state.step_outputs.clear();
     state.console.clear();
     state.cancel = Arc::new(AtomicBool::new(false));
     state.running = true;
@@ -200,6 +245,15 @@ fn start_step(app: &mut TagGuiApp) {
     let separator = app.settings.effective_tag_separator();
     let (sender, receiver) = mpsc::channel();
     let state = &mut app.chain;
+    // Every image now has an output slot for each finished step, so an
+    // image that failed earlier still lines up with the step numbers.
+    for (_, path) in &targets {
+        pad_to_step(
+            state.step_outputs.entry(path.clone()).or_default(),
+            state.step_index,
+        );
+    }
+    let step_outputs = Arc::new(state.step_outputs.clone());
     state.receiver = Some(receiver);
     state.workers.clear();
     state.step_failed = 0;
@@ -213,6 +267,7 @@ fn start_step(app: &mut TagGuiApp) {
             targets,
             // Reuse the loaded model for the next step; the last step frees it.
             keep_models_loaded: state.step_index + 1 < state.steps.len(),
+            step_outputs: Some(step_outputs),
         },
         cancel,
         sender,
@@ -257,12 +312,25 @@ fn poll(app: &mut TagGuiApp) {
                     app.chain
                         .console
                         .push(format!("[Step {number}] {name}: {caption}"));
+                    // Later steps see this output through `{stepN}` etc.,
+                    // whatever this step's caption position (even "Do not add").
+                    let step = app.chain.steps.get(app.chain.step_index).cloned();
+                    if let (Some(path), Some(step)) = (
+                        app.images.get(result.index).map(|image| image.path.clone()),
+                        step.as_ref(),
+                    ) {
+                        record_step_output(
+                            &mut app.chain.step_outputs,
+                            &path,
+                            app.chain.step_index,
+                            &step_label(step),
+                            &caption,
+                        );
+                    }
                     // Each step applies its own caption position (e.g. step 1
                     // "Overwrite all tags"), not the main panel's setting.
-                    let position = app
-                        .chain
-                        .steps
-                        .get(app.chain.step_index)
+                    let position = step
+                        .as_ref()
                         .and_then(|step| CaptionPosition::from_str_opt(&step.caption_position))
                         .unwrap_or(app.caption_position);
                     app.apply_caption_at(result.index, &caption, position);
@@ -475,6 +543,34 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                 });
             });
 
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!running, |ui| {
+                    if ui
+                        .button("Use merge prompt")
+                        .on_hover_text(
+                            "Fills the prompt box with a prompt for a final step that merges \
+                             the captions from all earlier steps. Earlier steps can use 'Do not \
+                             add' as their caption position so only the final caption is saved.",
+                        )
+                        .clicked()
+                    {
+                        app.caption_prompt = tg_caption::prompt_templates::MERGE_PROMPT.to_string();
+                    }
+                    if ui
+                        .button("Use tags-to-prose prompt")
+                        .on_hover_text(
+                            "Fills the prompt box with a prompt that turns the WD tagger's tags \
+                             ({tags}) into a natural-language description. Use it in a step after \
+                             a WD tagger step, with 'Overwrite all tags' as its caption position.",
+                        )
+                        .clicked()
+                    {
+                        app.caption_prompt =
+                            tg_caption::prompt_templates::TAGS_TO_PROSE_PROMPT.to_string();
+                    }
+                });
+            });
+
             if running {
                 let total = app.chain.step_total.max(1);
                 let done = app.chain.step_done.min(total);
@@ -673,5 +769,78 @@ mod tests {
         // normal advance / finish.
         assert_eq!(next_action(false, false, 0, 2), NextStep);
         assert_eq!(next_action(false, false, 1, 2), Finish);
+    }
+
+    #[test]
+    fn step_label_names_the_model_without_position_or_prompt() {
+        let mut local = step("local", "a prompt", "Overwrite all tags");
+        local.local_model_path = "/models/Qwen3-VL-8B.gguf".into();
+        assert_eq!(step_label(&local), "Qwen3-VL-8B");
+        assert_eq!(
+            step_label(&step("wd_tagger", "", "Do not add")),
+            "WD tagger"
+        );
+        let mut remote = step("remote", "x", "Do not add");
+        remote.api_model_name = "gemma-4".into();
+        assert_eq!(step_label(&remote), "gemma-4");
+        assert_eq!(step_label(&step("remote", "x", "Do not add")), "remote API");
+        assert!(describe_step(&remote, 3).starts_with("3. gemma-4 (Do not add)"));
+    }
+
+    #[test]
+    fn recording_pads_failed_steps_so_numbering_stays_aligned() {
+        let image = PathBuf::from("/data/a.png");
+        let mut map: HashMap<PathBuf, Vec<StepOutput>> = HashMap::new();
+        // Step 1 failed for this image (nothing recorded), step 2 produced text.
+        pad_to_step(map.entry(image.clone()).or_default(), 1);
+        record_step_output(&mut map, &image, 1, "Qwen", "A cat.");
+        let outputs = &map[&image];
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(
+            outputs[0],
+            StepOutput {
+                label: String::new(),
+                text: String::new()
+            }
+        );
+        assert_eq!(
+            outputs[1],
+            StepOutput {
+                label: "Qwen".into(),
+                text: "A cat.".into()
+            }
+        );
+        // Recording a later step with no earlier record pads the gap too.
+        record_step_output(&mut map, &image, 3, "Joy", "Cat, sitting.");
+        let outputs = &map[&image];
+        assert_eq!(outputs.len(), 4);
+        assert!(outputs[2].text.is_empty());
+        assert_eq!(outputs[3].text, "Cat, sitting.");
+        // Re-recording the same step replaces it rather than appending.
+        record_step_output(&mut map, &image, 1, "Qwen", "A cat sits.");
+        assert_eq!(map[&image].len(), 4);
+        assert_eq!(map[&image][1].text, "A cat sits.");
+        // Another image is independent.
+        record_step_output(&mut map, Path::new("/data/b.png"), 0, "WD", "1girl");
+        assert_eq!(map[Path::new("/data/b.png")].len(), 1);
+    }
+
+    #[test]
+    fn merged_captions_reach_a_later_step_prompt() {
+        use tg_core::prompt_vars::replace_template_variables_with_steps;
+        let image = PathBuf::from("/data/a.png");
+        let mut map: HashMap<PathBuf, Vec<StepOutput>> = HashMap::new();
+        record_step_output(&mut map, &image, 0, "WD tagger", "1girl, smile");
+        pad_to_step(map.get_mut(&image).unwrap(), 1);
+        record_step_output(&mut map, &image, 2, "JoyCaption", "A smiling girl.");
+        let expanded = replace_template_variables_with_steps(
+            tg_caption::prompt_templates::MERGE_PROMPT,
+            &[],
+            &image,
+            &map[&image],
+        );
+        assert!(expanded.contains("Caption 1 (WD tagger): 1girl, smile"));
+        assert!(expanded.contains("Caption 3 (JoyCaption): A smiling girl."));
+        assert!(!expanded.contains("{captions}"));
     }
 }

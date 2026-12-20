@@ -66,6 +66,7 @@ impl TagGuiApp {
                 tag_separator: &separator,
                 targets,
                 keep_models_loaded: false,
+                step_outputs: None,
             },
             self.caption_cancel.clone(),
             sender,

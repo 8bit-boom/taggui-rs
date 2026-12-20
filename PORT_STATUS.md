@@ -42,6 +42,7 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Convert images dialog | **done** | `convert.rs`: format/quality/resize, optional delete-originals, summary window |
 | Multi-image caption confirmation | **done** | `panels.rs::caption_confirm_window`; the finish "alert" is a log line (egui has no modal QMessageBox) |
 | Model chains dialog | **done** | `chains.rs` over the shared `runner.rs`; TOML `model_chains` map |
+| Chain merge step | **done** | `{step1}`..`{stepN}`, `{previous}`/`{last}`, `{captions}` expand from earlier steps' captions per image (`tg-core::prompt_vars`, `chains.rs` records them with padding so numbering stays aligned); "Use merge prompt" / "Use tags-to-prose prompt" buttons (`tg-caption::prompt_templates`). Unit-tested in `prompt_vars`, `runner` and `chains`; not a Python feature |
 | AI comparison dialog | **done** | `ai_compare.rs` (GUI) + `tg-caption::ai_compare` (pure logic); Unsloth auto-detection n/a |
 
 ## Auto-captioning (tg-caption)
@@ -93,7 +94,7 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Export Dataset | CSV / JSON / JSONL / tag-frequency CSV / file list with scope picker (`tg-core::export`) |
 | Detailed statistics | Token distribution, duplicate captions, aspect buckets, formats, size, copy report |
 | Prompt template picker | Target model x purpose x captioner suffix |
-| Prompt variables | `{tags}`, `{name}`, `{folder}`/`{directory}` expanded per image in the shared runner (tags read from the sidecar, so chain steps see earlier output) |
+| Prompt variables | `{tags}`, `{name}`, `{folder}`/`{directory}` expanded per image in the shared runner (tags read from the sidecar, so chain steps see earlier output); chain-only `{stepN}`, `{previous}`/`{last}`, `{captions}` (earlier steps' captions) |
 | Per-backend settings | Switching backend saves/restores that backend's form settings |
 | Skip already-tagged images | Also stored in profiles |
 | Launch `vllm serve` | Remote API panel; command building in `tg-core::vllm`, process supervision in `vllm_server.rs`; vLLM is not bundled (Linux/WSL2/Docker, e.g. launcher `wsl vllm`) |

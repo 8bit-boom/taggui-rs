@@ -92,6 +92,7 @@ fn start_next_run(app: &mut TagGuiApp) {
             tag_separator: &separator,
             targets,
             keep_models_loaded: false,
+            step_outputs: None,
         },
         cancel,
         sender,
