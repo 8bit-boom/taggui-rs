@@ -1030,7 +1030,7 @@ mod tests {
         assert!(expanded.starts_with("These tags were produced by an image tagger: 1girl, smile"));
         // Step 2 picks no tagger output: the sidecar tags (none) are used.
         let unpicked = replace_template_variables_with_steps("[{tags}]", &[], &image, outputs, &[]);
-        assert_eq!(unpicked, "[1girl, smile]");
+        assert_eq!(unpicked, "[]");
     }
 
     #[test]
