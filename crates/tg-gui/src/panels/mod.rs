@@ -130,10 +130,15 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
 
 /// Right panel: the tag editor for the selected image.
 pub fn tag_editor(ctx: &egui::Context, app: &mut TagGuiApp) {
+    let others_min =
+        crate::layout::visible_side_min_total(app.show_presets, app.show_tags, app.show_captioner)
+            - crate::layout::TAG_EDITOR_MIN_WIDTH;
+    let max_width = crate::layout::side_panel_max_width(ctx.content_rect().width(), others_min);
     egui::SidePanel::right("tag_editor")
         .resizable(true)
-        .default_width(300.0)
-        .min_width(220.0)
+        .default_width(300.0_f32.min(max_width))
+        .min_width(crate::layout::TAG_EDITOR_MIN_WIDTH.min(max_width))
+        .max_width(max_width)
         .show(ctx, |ui| {
             ui.heading("Tags");
             if app.selected.is_none() {
@@ -236,10 +241,15 @@ fn failures_list(ui: &mut egui::Ui, app: &mut TagGuiApp) {
 /// Right panel (below tags): the Auto-Captioner with backend selection,
 /// per-backend settings, and a model downloader.
 pub fn captioner(ctx: &egui::Context, app: &mut TagGuiApp) {
+    let others_min =
+        crate::layout::visible_side_min_total(app.show_presets, app.show_tags, app.show_captioner)
+            - crate::layout::CAPTIONER_MIN_WIDTH;
+    let max_width = crate::layout::side_panel_max_width(ctx.content_rect().width(), others_min);
     egui::SidePanel::right("auto_captioner")
         .resizable(true)
-        .default_width(320.0)
-        .min_width(260.0)
+        .default_width(320.0_f32.min(max_width))
+        .min_width(crate::layout::CAPTIONER_MIN_WIDTH.min(max_width))
+        .max_width(max_width)
         .show(ctx, |ui| {
             // Start/Stop and progress stay pinned at the bottom so they are
             // always reachable however long the settings above get.
@@ -1009,9 +1019,12 @@ fn model_manager(ui: &mut egui::Ui, app: &mut TagGuiApp) {
 
 /// Bottom panel: the captioning log (the Python app's console dock).
 pub fn log_panel(ctx: &egui::Context, app: &mut TagGuiApp) {
+    let screen_height = ctx.content_rect().height();
+    let max_height = crate::layout::bottom_panel_max_height(screen_height, 0.25);
     egui::TopBottomPanel::bottom("log")
-        .default_height(110.0)
-        .min_height(60.0)
+        .default_height(110.0_f32.min(max_height))
+        .min_height(60.0_f32.min(max_height))
+        .max_height(max_height)
         .resizable(true)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {

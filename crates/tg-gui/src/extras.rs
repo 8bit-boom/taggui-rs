@@ -202,8 +202,10 @@ pub fn extras_panel(
     app: &mut crate::app::TagGuiApp,
     extras: &mut ExtrasState,
 ) {
+    let max_height = crate::layout::bottom_panel_max_height(ctx.content_rect().height(), 0.35);
     egui::TopBottomPanel::bottom("extras")
-        .default_height(180.0)
+        .default_height(180.0_f32.min(max_height))
+        .max_height(max_height)
         .resizable(true)
         .show(ctx, |ui| {
             let stats = stats::compute(&app.images, 8);
@@ -234,11 +236,15 @@ pub fn extras_panel(
             ui.separator();
             let stats_clone = stats.clone();
             // Narrow panels stack the three sections instead of clipping them.
-            let wide = ui.available_width() >= 760.0;
+            let body_width = ui.available_width();
+            let wide = body_width >= 760.0;
             let column = |index: usize| if wide { index } else { 0 };
-            egui::ScrollArea::vertical()
+            // Scroll both ways so nothing is cut off at the panel edge; the
+            // content keeps the panel's width so the columns still fit.
+            egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.set_width(body_width);
                     ui.columns(if wide { 3 } else { 1 }, |columns| {
                         let stats = &stats_clone;
                         // Column 0: statistics summary + top tags.
@@ -281,7 +287,7 @@ pub fn extras_panel(
                                 ui.end_row();
                             });
                             ui.strong("Batch reorder (visible images)");
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if ui.button("Sort A-Z (keep first)").clicked() {
                                     reorder_visible(app, false);
                                 }
@@ -311,14 +317,14 @@ pub fn extras_panel(
                                 normalize_visible(app, &extras.normalize);
                             }
                             ui.strong("Add / remove a tag (visible images)");
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut extras.add_tag_text)
                                         .desired_width(160.0),
                                 );
                                 ui.checkbox(&mut extras.add_tag_at_start, "At start");
                             });
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if ui.button("Add to all").clicked() {
                                     add_remove_visible(
                                         app,

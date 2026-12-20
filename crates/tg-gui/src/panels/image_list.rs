@@ -19,10 +19,15 @@ pub fn grid_columns(width: f32) -> usize {
 /// Left panel: the image list with thumbnails, like the Python app's
 /// image list dock.
 pub fn image_list(ctx: &egui::Context, app: &mut TagGuiApp) {
+    let others_min =
+        crate::layout::visible_side_min_total(app.show_presets, app.show_tags, app.show_captioner)
+            - crate::layout::IMAGE_LIST_MIN_WIDTH;
+    let max_width = crate::layout::side_panel_max_width(ctx.content_rect().width(), others_min);
     egui::SidePanel::left("image_list")
         .resizable(true)
-        .default_width(if app.grid_view { 420.0 } else { 230.0 })
-        .min_width(150.0)
+        .default_width((if app.grid_view { 420.0_f32 } else { 230.0 }).min(max_width))
+        .min_width(crate::layout::IMAGE_LIST_MIN_WIDTH.min(max_width))
+        .max_width(max_width)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut app.grid_view, false, "List");

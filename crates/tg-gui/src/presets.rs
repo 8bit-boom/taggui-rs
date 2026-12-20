@@ -36,10 +36,15 @@ pub struct PresetsState {
 /// image - documented simplification).
 pub fn presets_panel(ctx: &egui::Context, app: &mut crate::app::TagGuiApp) {
     let mut state = std::mem::take(&mut app.presets);
+    let others_min =
+        crate::layout::visible_side_min_total(app.show_presets, app.show_tags, app.show_captioner)
+            - crate::layout::PRESETS_MIN_WIDTH;
+    let max_width = crate::layout::side_panel_max_width(ctx.content_rect().width(), others_min);
     egui::SidePanel::left("tag_presets")
         .resizable(true)
-        .min_width(110.0)
-        .default_width(150.0)
+        .min_width(crate::layout::PRESETS_MIN_WIDTH.min(max_width))
+        .max_width(max_width)
+        .default_width(150.0_f32.min(max_width))
         .show(ctx, |ui| {
             ui.heading("Tag Presets");
 

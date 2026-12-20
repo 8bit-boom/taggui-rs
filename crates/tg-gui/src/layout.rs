@@ -45,6 +45,106 @@ pub fn clamp_window_size(size: [f32; 2]) -> [f32; 2] {
     ]
 }
 
+/// The narrowest the central image viewer may get before it shows a hint
+/// instead of the image, in points.
+pub const VIEWER_MIN_WIDTH: f32 = 260.0;
+/// The shortest the central image viewer may get before it shows a hint
+/// instead of the image, in points.
+pub const VIEWER_MIN_HEIGHT: f32 = 160.0;
+
+/// Minimum widths of the side panels, in points.
+pub const PRESETS_MIN_WIDTH: f32 = 110.0;
+pub const IMAGE_LIST_MIN_WIDTH: f32 = 150.0;
+pub const TAG_EDITOR_MIN_WIDTH: f32 = 220.0;
+pub const CAPTIONER_MIN_WIDTH: f32 = 260.0;
+
+/// The smallest a side panel's maximum width is allowed to be.
+const SIDE_PANEL_FLOOR: f32 = 150.0;
+
+/// Fallback used when a size input is not finite.
+const FALLBACK_SIDE_WIDTH: f32 = 300.0;
+const FALLBACK_BOTTOM_HEIGHT: f32 = 120.0;
+
+/// The sum of the minimum widths of the side panels that are shown,
+/// the image list always being one of them.
+pub fn visible_side_min_total(show_presets: bool, show_tags: bool, show_captioner: bool) -> f32 {
+    IMAGE_LIST_MIN_WIDTH
+        + if show_presets { PRESETS_MIN_WIDTH } else { 0.0 }
+        + if show_tags { TAG_EDITOR_MIN_WIDTH } else { 0.0 }
+        + if show_captioner {
+            CAPTIONER_MIN_WIDTH
+        } else {
+            0.0
+        }
+}
+
+/// The most a single side panel may take: whatever is left of the window
+/// after the viewer's minimum width and the other panels' minimum widths,
+/// but never less than [`SIDE_PANEL_FLOOR`] and never more than half the
+/// window. Non-finite inputs give [`FALLBACK_SIDE_WIDTH`].
+pub fn side_panel_max_width(screen_width: f32, other_panels_min_total: f32) -> f32 {
+    if !screen_width.is_finite() || !other_panels_min_total.is_finite() {
+        return FALLBACK_SIDE_WIDTH;
+    }
+    let left_over = screen_width - VIEWER_MIN_WIDTH - other_panels_min_total;
+    let wanted = left_over.max(SIDE_PANEL_FLOOR);
+    wanted.min(0.5 * screen_width.max(0.0))
+}
+
+/// The most a bottom panel may take: `fraction` of the window height, but
+/// never less than 60 points. Non-finite inputs give
+/// [`FALLBACK_BOTTOM_HEIGHT`].
+pub fn bottom_panel_max_height(screen_height: f32, fraction: f32) -> f32 {
+    if !screen_height.is_finite() || !fraction.is_finite() {
+        return FALLBACK_BOTTOM_HEIGHT;
+    }
+    (screen_height * fraction).max(60.0)
+}
+
+/// Shrinks the side panels' `widths` so that together they leave
+/// [`VIEWER_MIN_WIDTH`] of the window for the viewer. The widest panels
+/// shrink first (water-filling), and no panel goes below its entry in
+/// `mins`. When even the minimums do not fit, every panel is left at its
+/// minimum. Widths that already fit are not touched.
+pub fn shrink_for_viewer(screen_width: f32, widths: &mut [f32], mins: &[f32]) {
+    let budget = screen_width - VIEWER_MIN_WIDTH;
+    let min_of = |i: usize| mins.get(i).copied().unwrap_or(0.0);
+    let total: f32 = widths.iter().sum();
+    if total <= budget {
+        return;
+    }
+    // A panel never grows here, so the floor for each one is the smaller of
+    // its preferred width and its minimum.
+    let floors: Vec<f32> = (0..widths.len())
+        .map(|i| widths[i].min(min_of(i)))
+        .collect();
+    let fitted = |level: f32| -> f32 {
+        widths
+            .iter()
+            .enumerate()
+            .map(|(i, &w)| w.min(min_of(i).max(level)))
+            .sum()
+    };
+    if floors.iter().sum::<f32>() >= budget {
+        widths.copy_from_slice(&floors);
+        return;
+    }
+    // Find the highest level at which the panels fit the budget.
+    let widest = widths.iter().copied().fold(0.0_f32, f32::max);
+    let (mut low, mut high) = (0.0_f32, widest);
+    for _ in 0..64 {
+        let mid = 0.5 * (low + high);
+        if fitted(mid) <= budget {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    for (i, width) in widths.iter_mut().enumerate() {
+        *width = (*width).min(min_of(i).max(low));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,5 +171,93 @@ mod tests {
         assert_eq!(clamp_window_size([300.0, 900.0]), [560.0, 900.0]);
         assert_eq!(clamp_window_size([1400.0, 100.0]), [1400.0, 400.0]);
         assert_eq!(clamp_window_size([1400.0, 900.0]), [1400.0, 900.0]);
+    }
+
+    #[test]
+    fn side_max_width_leaves_room_for_viewer() {
+        // Plenty of room: the viewer minimum is the only deduction.
+        assert_eq!(side_panel_max_width(2000.0, 0.0), 1000.0);
+        assert_eq!(side_panel_max_width(2000.0, 600.0), 1000.0);
+        // 1400 - 260 - 500 = 640, capped at half the window (700) is not hit.
+        assert_eq!(side_panel_max_width(1400.0, 500.0), 640.0);
+        // Nothing left over: the sensible floor still applies (capped at half).
+        assert_eq!(side_panel_max_width(800.0, 740.0), 150.0);
+        // Tiny window: the half-window cap wins over the floor.
+        assert_eq!(side_panel_max_width(200.0, 0.0), 100.0);
+    }
+
+    #[test]
+    fn side_max_width_is_finite_for_bad_inputs() {
+        assert_eq!(side_panel_max_width(f32::NAN, 0.0), 300.0);
+        assert_eq!(side_panel_max_width(1000.0, f32::INFINITY), 300.0);
+        assert_eq!(side_panel_max_width(f32::NEG_INFINITY, 10.0), 300.0);
+        assert!(!side_panel_max_width(-50.0, 0.0).is_nan());
+    }
+
+    #[test]
+    fn bottom_max_height_is_fraction_with_floor() {
+        assert_eq!(bottom_panel_max_height(1000.0, 0.35), 350.0);
+        assert_eq!(bottom_panel_max_height(1000.0, 0.25), 250.0);
+        assert_eq!(bottom_panel_max_height(100.0, 0.25), 60.0);
+        assert_eq!(bottom_panel_max_height(f32::NAN, 0.25), 120.0);
+        assert_eq!(bottom_panel_max_height(1000.0, f32::NAN), 120.0);
+    }
+
+    #[test]
+    fn shrink_leaves_fitting_panels_alone() {
+        let mut widths = [150.0, 200.0];
+        shrink_for_viewer(1000.0, &mut widths, &[110.0, 150.0]);
+        assert_eq!(widths, [150.0, 200.0]);
+    }
+
+    #[test]
+    fn shrink_takes_from_the_widest_first() {
+        // Budget 800 - 260 = 540; total 600. The widest (300) comes down
+        // to the level of the other (200 -> 200 kept), so it becomes 240.
+        let mut widths = [300.0, 200.0, 100.0];
+        shrink_for_viewer(800.0, &mut widths, &[0.0, 0.0, 0.0]);
+        let total: f32 = widths.iter().sum();
+        assert!(total <= 540.0 + 1e-3, "total {total}");
+        assert!((widths[0] - 240.0).abs() < 1e-2, "{widths:?}");
+        assert_eq!(widths[1], 200.0);
+        assert_eq!(widths[2], 100.0);
+    }
+
+    #[test]
+    fn shrink_respects_minimums() {
+        let mut widths = [400.0, 400.0];
+        shrink_for_viewer(700.0, &mut widths, &[150.0, 150.0]);
+        // Budget 440, equal shrink to 220 each.
+        assert!((widths[0] - 220.0).abs() < 1e-2, "{widths:?}");
+        assert!((widths[1] - 220.0).abs() < 1e-2, "{widths:?}");
+    }
+
+    #[test]
+    fn shrink_impossible_puts_all_at_min() {
+        let mut widths = [300.0, 300.0];
+        shrink_for_viewer(400.0, &mut widths, &[150.0, 150.0]);
+        assert_eq!(widths, [150.0, 150.0]);
+    }
+
+    #[test]
+    fn shrink_empty_slice_is_noop() {
+        let mut widths: [f32; 0] = [];
+        shrink_for_viewer(100.0, &mut widths, &[]);
+        assert!(widths.is_empty());
+    }
+
+    #[test]
+    fn shrink_equal_widths_shrink_evenly() {
+        let mut widths = [200.0, 200.0];
+        shrink_for_viewer(500.0, &mut widths, &[0.0, 0.0]);
+        assert!((widths[0] - 120.0).abs() < 1e-2, "{widths:?}");
+        assert!((widths[1] - 120.0).abs() < 1e-2, "{widths:?}");
+    }
+
+    #[test]
+    fn visible_min_total_counts_only_shown_panels() {
+        assert_eq!(visible_side_min_total(false, false, false), 150.0);
+        assert_eq!(visible_side_min_total(true, true, true), 740.0);
+        assert_eq!(visible_side_min_total(false, true, false), 370.0);
     }
 }

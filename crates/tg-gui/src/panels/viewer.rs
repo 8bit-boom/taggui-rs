@@ -24,6 +24,17 @@ pub fn viewer(ctx: &egui::Context, app: &mut TagGuiApp) {
             });
             return;
         }
+        if available.x < crate::layout::VIEWER_MIN_WIDTH
+            || available.y < crate::layout::VIEWER_MIN_HEIGHT
+        {
+            ui.centered_and_justified(|ui| {
+                ui.label(
+                    "Window too small to show the image - enlarge the window \
+                     or hide panels (View menu)",
+                );
+            });
+            return;
+        }
         let image_size = handle.size_vec2();
         let fit_scale = (available.x / image_size.x.max(1.0))
             .min(available.y / image_size.y.max(1.0))
