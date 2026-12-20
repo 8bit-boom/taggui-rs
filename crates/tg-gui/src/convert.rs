@@ -260,70 +260,74 @@ pub fn convert_window(ctx: &egui::Context, app: &mut TagGuiApp) {
     }
     let count = app.visible_indices.len();
     let mut close = false;
-    egui::Window::new("Convert Images")
+    crate::layout::constrain(egui::Window::new("Convert Images"), ctx, 420.0)
         .collapsible(false)
         .resizable(false)
         .open(&mut close)
         .show(ctx, |ui| {
-            let state = &mut app.convert;
-            ui.label(format!(
-                "Convert {count} selected {} to another format. The converted \
+            egui::ScrollArea::both()
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let state = &mut app.convert;
+                    ui.label(format!(
+                        "Convert {count} selected {} to another format. The converted \
                  files keep their original names, so existing captions will \
                  still match them.",
-                pluralize("image", count)
-            ));
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label("Convert to");
-                egui::ComboBox::from_id_salt("convert_format")
-                    .selected_text(FORMATS[state.format_index])
-                    .show_ui(ui, |ui| {
-                        for (index, format) in FORMATS.iter().enumerate() {
-                            ui.selectable_value(&mut state.format_index, index, *format);
+                        pluralize("image", count)
+                    ));
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("Convert to");
+                        egui::ComboBox::from_id_salt("convert_format")
+                            .selected_text(FORMATS[state.format_index])
+                            .show_ui(ui, |ui| {
+                                for (index, format) in FORMATS.iter().enumerate() {
+                                    ui.selectable_value(&mut state.format_index, index, *format);
+                                }
+                            });
+                    });
+                    let format = FORMATS[state.format_index];
+                    if is_lossy(format) {
+                        ui.horizontal(|ui| {
+                            ui.label("Quality");
+                            ui.add(egui::Slider::new(&mut state.quality, 1..=100));
+                        });
+                    }
+                    ui.checkbox(&mut state.delete_originals, "Delete original files");
+                    let busy = state.running;
+                    ui.add_enabled_ui(!busy && count > 0, |ui| {
+                        let label = format!("Convert {}", pluralize("Image", count));
+                        if ui
+                            .add_sized([ui.available_width(), 32.0], egui::Button::new(label))
+                            .clicked()
+                        {
+                            app.settings.convert_images_delete_originals = state.delete_originals;
+                            let targets: Vec<PathBuf> = app
+                                .visible_indices
+                                .iter()
+                                .map(|&index| app.images[index].path.clone())
+                                .collect();
+                            if let Some(tx) = state.tx.clone() {
+                                let _ = tx.send(ConvertJob {
+                                    paths: targets,
+                                    format: format.to_owned(),
+                                    quality: state.quality.clamp(1, 100) as u8,
+                                    delete_originals: state.delete_originals,
+                                });
+                                state.running = true;
+                                state.summary = None;
+                            }
                         }
                     });
-            });
-            let format = FORMATS[state.format_index];
-            if is_lossy(format) {
-                ui.horizontal(|ui| {
-                    ui.label("Quality");
-                    ui.add(egui::Slider::new(&mut state.quality, 1..=100));
-                });
-            }
-            ui.checkbox(&mut state.delete_originals, "Delete original files");
-            let busy = state.running;
-            ui.add_enabled_ui(!busy && count > 0, |ui| {
-                let label = format!("Convert {}", pluralize("Image", count));
-                if ui
-                    .add_sized([ui.available_width(), 32.0], egui::Button::new(label))
-                    .clicked()
-                {
-                    app.settings.convert_images_delete_originals = state.delete_originals;
-                    let targets: Vec<PathBuf> = app
-                        .visible_indices
-                        .iter()
-                        .map(|&index| app.images[index].path.clone())
-                        .collect();
-                    if let Some(tx) = state.tx.clone() {
-                        let _ = tx.send(ConvertJob {
-                            paths: targets,
-                            format: format.to_owned(),
-                            quality: state.quality.clamp(1, 100) as u8,
-                            delete_originals: state.delete_originals,
-                        });
-                        state.running = true;
-                        state.summary = None;
+                    if busy {
+                        ui.spinner();
+                        ui.label("Converting...");
                     }
-                }
-            });
-            if busy {
-                ui.spinner();
-                ui.label("Converting...");
-            }
-            let progress = state.progress.lock().unwrap();
-            for line in progress.iter().rev().take(5) {
-                ui.label(egui::RichText::from(line.as_str()).small());
-            }
+                    let progress = state.progress.lock().unwrap();
+                    for line in progress.iter().rev().take(5) {
+                        ui.label(egui::RichText::from(line.as_str()).small());
+                    }
+                });
         });
     if close {
         app.convert.open = false;
@@ -337,7 +341,7 @@ pub fn summary_window(ctx: &egui::Context, app: &mut TagGuiApp) {
     };
     let text = summary.message();
     let mut ok = false;
-    egui::Window::new("Convert Images")
+    crate::layout::constrain(egui::Window::new("Convert Images"), ctx, 320.0)
         .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {

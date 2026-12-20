@@ -2,6 +2,8 @@ use super::*;
 
 /// Side of a grid cell (a square thumbnail box).
 const GRID_CELL: f32 = 96.0;
+/// Side of a grid cell in a panel narrower than two full cells.
+const GRID_CELL_NARROW: f32 = 80.0;
 /// Gap between list rows and grid cells.
 const GAP: f32 = 4.0;
 /// Height of one list row, gap included. The thumbnail box is 100 high,
@@ -10,10 +12,21 @@ const LIST_ROW_H: f32 = 132.0;
 /// Height of a list thumbnail box.
 const LIST_THUMB_H: f32 = 100.0;
 
-/// Grid columns that fit `width`: `floor((width + GAP) / (GRID_CELL + GAP))`,
-/// never fewer than one.
+/// Side of a grid cell for a panel `width` wide: [`GRID_CELL`], shrinking to
+/// [`GRID_CELL_NARROW`] when the panel is narrower than two full cells.
+pub fn grid_cell_size(width: f32) -> f32 {
+    if width.is_finite() && width < 2.0 * GRID_CELL + GAP {
+        GRID_CELL_NARROW
+    } else {
+        GRID_CELL
+    }
+}
+
+/// Grid columns that fit `width`: `floor((width + GAP) / (cell + GAP))` for
+/// the cell size [`grid_cell_size`] gives, never fewer than one.
 pub fn grid_columns(width: f32) -> usize {
-    (((width + GAP) / (GRID_CELL + GAP)).floor() as usize).max(1)
+    let cell = grid_cell_size(width);
+    (((width + GAP) / (cell + GAP)).floor() as usize).max(1)
 }
 
 /// Left panel: the image list with thumbnails, like the Python app's
@@ -48,10 +61,11 @@ pub fn image_list_body(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     // Grid columns, measured without the scrollbar's share of the width.
     let width = ui.available_width() - ui.spacing().scroll.allocated_width();
     let columns = if grid { grid_columns(width) } else { 1 };
+    let cell = grid_cell_size(width);
     let rows = total.div_ceil(columns);
     // Row height without the gap (ScrollArea::show_rows adds the gap).
     let (row_height, row_pitch) = if grid {
-        (GRID_CELL, GRID_CELL + GAP)
+        (cell, cell + GAP)
     } else {
         (LIST_ROW_H - GAP, LIST_ROW_H)
     };
@@ -99,7 +113,7 @@ pub fn image_list_body(ui: &mut egui::Ui, app: &mut TagGuiApp) {
                 ui.horizontal(|ui| {
                     for pos in to_positions(row..row + 1) {
                         let index = app.visible_indices[pos];
-                        grid_cell(ui, app, index);
+                        grid_cell(ui, app, index, cell);
                     }
                 });
             }
@@ -142,13 +156,13 @@ fn handle_click(ui: &egui::Ui, app: &mut TagGuiApp, index: usize, response: &egu
     }
 }
 
-fn grid_cell(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(GRID_CELL), egui::Sense::click());
+fn grid_cell(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize, cell: f32) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(cell), egui::Sense::click());
     ui.painter()
         .rect_filled(rect, 2.0, ui.visuals().faint_bg_color);
     if let Some(handle) = app.thumbnails.get(&index) {
         let size = handle.size_vec2();
-        let scale = (GRID_CELL / size.x.max(1.0)).min(GRID_CELL / size.y.max(1.0));
+        let scale = (cell / size.x.max(1.0)).min(cell / size.y.max(1.0));
         let fitted = size * scale;
         let image_rect = egui::Rect::from_center_size(rect.center(), fitted);
         egui::Image::new(handle).paint_at(ui, image_rect);

@@ -95,6 +95,39 @@ pub fn requested_zoom(mode: &str, manual_percent: u32, monitor_points: Option<[f
     }
 }
 
+/// Largest size a dialog window may take on a screen of `screen` points:
+/// 92% of each side, but at least 240 on each side. Non-finite sizes give
+/// [800, 600].
+pub fn window_max_size(screen: [f32; 2]) -> [f32; 2] {
+    if !screen[0].is_finite() || !screen[1].is_finite() {
+        return [800.0, 600.0];
+    }
+    [(screen[0] * 0.92).max(240.0), (screen[1] * 0.92).max(240.0)]
+}
+
+/// Default width of a dialog: `default`, but never wider than the window
+/// may be on a screen `screen_width` points wide.
+pub fn fit_default_width(default: f32, screen_width: f32) -> f32 {
+    default.min(window_max_size([screen_width, screen_width])[0])
+}
+
+/// Makes a dialog fit the screen: it gets the maximum size from
+/// [`window_max_size`] for the content rect, a default width that fits, and
+/// can be resized. The caller keeps its own `collapsible` and `resizable`
+/// settings after this call, when it sets them.
+pub fn constrain<'a>(
+    window: egui::Window<'a>,
+    ctx: &egui::Context,
+    default_width: f32,
+) -> egui::Window<'a> {
+    let rect = ctx.content_rect();
+    let max = window_max_size([rect.width(), rect.height()]);
+    window
+        .max_size(max)
+        .default_width(fit_default_width(default_width, rect.width()))
+        .resizable(true)
+}
+
 /// The narrowest logical width the soft cap keeps the UI at, in points.
 pub const MIN_COMPACT_POINTS: f32 = 640.0;
 
@@ -289,6 +322,22 @@ pub fn shrink_for_viewer(screen_width: f32, widths: &mut [f32], mins: &[f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_max_size_is_92_percent_with_floor() {
+        assert_eq!(window_max_size([1000.0, 500.0]), [920.0, 460.0]);
+        assert_eq!(window_max_size([800.0, 600.0]), [736.0, 552.0]);
+        assert_eq!(window_max_size([100.0, 200.0]), [240.0, 240.0]);
+        assert_eq!(window_max_size([f32::NAN, 600.0]), [800.0, 600.0]);
+        assert_eq!(window_max_size([800.0, f32::INFINITY]), [800.0, 600.0]);
+    }
+
+    #[test]
+    fn fit_default_width_never_exceeds_screen() {
+        assert_eq!(fit_default_width(820.0, 1920.0), 820.0);
+        assert_eq!(fit_default_width(820.0, 800.0), 736.0);
+        assert_eq!(fit_default_width(520.0, 300.0), 276.0);
+    }
 
     #[test]
     fn parse_accepts_valid_sizes() {

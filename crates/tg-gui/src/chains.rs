@@ -311,11 +311,17 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
     poll(app);
     let mut is_open = app.chain.open;
     let mut close_clicked = false;
-    egui::Window::new("Model Chains")
+    crate::layout::constrain(
+        egui::Window::new("Model Chains"),
+        ctx,
+        520.0,
+    )
         .id(egui::Id::new("model_chains"))
-        .default_width(520.0)
         .open(&mut is_open)
         .show(ctx, |ui| {
+            egui::ScrollArea::both()
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
             let running = app.chain.running;
             let names: Vec<String> = app.settings.model_chains.keys().cloned().collect();
             ui.horizontal(|ui| {
@@ -613,6 +619,7 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                         close_clicked = true;
                     }
                 });
+            });
             });
         });
     if !is_open || close_clicked {

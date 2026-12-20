@@ -272,10 +272,34 @@ pub fn tag_editor_body(ui: &mut egui::Ui, app: &mut TagGuiApp) {
         ui.label("No image selected.");
         return;
     }
+    // The whole editor scrolls, so a long caption can never push the tag
+    // list, token counter or hints out of reach.
+    egui::ScrollArea::vertical()
+        .id_salt("tag_editor_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| tag_editor_inner(ui, app));
+}
+
+fn tag_editor_inner(ui: &mut egui::Ui, app: &mut TagGuiApp) {
     // Commit on change (the Python app writes on every change);
     // the parse handles separator splitting and trimming.
-    let response = ui.add(egui::TextEdit::multiline(&mut app.tag_edit_text).desired_rows(6));
-    if response.changed() {
+    // The caption box scrolls on its own beyond ~45% of the panel height
+    // so the tag list below it stays visible.
+    let box_height = (ui.available_height() * 0.45).max(120.0);
+    let changed = egui::ScrollArea::vertical()
+        .id_salt("caption_text_scroll")
+        .max_height(box_height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut app.tag_edit_text)
+                    .desired_rows(6)
+                    .desired_width(f32::INFINITY),
+            )
+            .changed()
+        })
+        .inner;
+    if changed {
         app.commit_tag_edit();
     }
     // Danbooru autocomplete (Python app's tag autocomplete).
@@ -500,11 +524,7 @@ pub fn tabbed_right_panel(ctx: &egui::Context, app: &mut TagGuiApp) {
             });
             ui.separator();
             match app.side_tab {
-                SideTab::Tags => {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| tag_editor_body(ui, app));
-                }
+                SideTab::Tags => tag_editor_body(ui, app),
                 // The captioner scrolls its own settings and pins its run
                 // controls, so it is not wrapped in a scroll area.
                 SideTab::Caption => captioner_body(ui, app),
@@ -536,11 +556,7 @@ pub fn tiny_layout(ctx: &egui::Context, app: &mut TagGuiApp) {
         // The viewer and the image list manage their own sizing and scrolling.
         TinyTab::Viewer => viewer_body(ui, app),
         TinyTab::Images => image_list_body(ui, app),
-        TinyTab::Tags => {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| tag_editor_body(ui, app));
-        }
+        TinyTab::Tags => tag_editor_body(ui, app),
         TinyTab::Caption => captioner_body(ui, app),
     });
 }
@@ -1273,5 +1289,12 @@ mod tests {
         assert_eq!(grid_columns(95.0), 1);
         assert_eq!(grid_columns(196.0), 2);
         assert_eq!(grid_columns(396.0), 4);
+        // A narrow panel (under two 96 px cells) shrinks the cell to 80 px
+        // and still shows at least one column.
+        assert_eq!(grid_columns(60.0), 1);
+        assert_eq!(grid_columns(0.0), 1);
+        assert_eq!(super::image_list::grid_cell_size(60.0), 80.0);
+        assert_eq!(super::image_list::grid_cell_size(195.0), 80.0);
+        assert_eq!(super::image_list::grid_cell_size(196.0), 96.0);
     }
 }

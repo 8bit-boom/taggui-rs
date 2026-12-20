@@ -219,15 +219,19 @@ fn edit_dialog_ui(ctx: &egui::Context, app: &mut crate::app::TagGuiApp, state: &
         return;
     }
     let mut close = false;
-    egui::Window::new(if state.editing_index.is_some() {
+    let title = if state.editing_index.is_some() {
         "Edit Tag Preset"
     } else {
         "New Tag Preset"
-    })
-    .collapsible(false)
-    .resizable(false)
-    .open(&mut close)
-    .show(ctx, |ui| {
+    };
+    crate::layout::constrain(egui::Window::new(title), ctx, 420.0)
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut close)
+        .show(ctx, |ui| {
+        egui::ScrollArea::both()
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label("Name");
             ui.add(egui::TextEdit::singleline(&mut state.name).desired_width(200.0));
@@ -237,7 +241,7 @@ fn edit_dialog_ui(ctx: &egui::Context, app: &mut crate::app::TagGuiApp, state: &
             ui.add(
                 egui::TextEdit::multiline(&mut state.tags_text)
                     .desired_rows(4)
-                    .desired_width(260.0),
+                    .desired_width(ui.available_width().min(260.0)),
             );
         });
         ui.small("Separate tags with commas or newlines. Escape a comma inside a tag with a backslash (\\,).");
@@ -259,6 +263,7 @@ fn edit_dialog_ui(ctx: &egui::Context, app: &mut crate::app::TagGuiApp, state: &
                 state.edit_open = false;
             }
         });
+            });
     });
     if close {
         state.edit_open = false;
@@ -277,7 +282,7 @@ fn confirmations_ui(
             .get(index)
             .map(|preset| preset.name.clone())
             .unwrap_or_default();
-        egui::Window::new("Delete Tag Preset")
+        crate::layout::constrain(egui::Window::new("Delete Tag Preset"), ctx, 320.0)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {

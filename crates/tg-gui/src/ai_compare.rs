@@ -388,304 +388,314 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
     poll(app);
     let mut is_open = app.ai_compare.open;
     let mut close_clicked = false;
-    egui::Window::new("AI Compare Prompts & Settings")
-        .id(egui::Id::new("ai_compare"))
-        .default_width(820.0)
-        .open(&mut is_open)
-        .show(ctx, |ui| {
-            let running = app.ai_compare.running;
+    crate::layout::constrain(
+        egui::Window::new("AI Compare Prompts & Settings"),
+        ctx,
+        820.0,
+    )
+    .id(egui::Id::new("ai_compare"))
+    .open(&mut is_open)
+    .show(ctx, |ui| {
+        egui::ScrollArea::both()
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let running = app.ai_compare.running;
 
-            ui.group(|ui| {
-                ui.strong("Candidates to compare");
-                ui.horizontal(|ui| {
-                    ui.label("Prompt templates for:");
-                    let selected = MODELS[app.ai_compare.target_model_index.min(MODELS.len() - 1)];
-                    egui::ComboBox::from_id_salt("ai_target_model")
-                        .selected_text(selected)
-                        .show_ui(ui, |ui| {
-                            for (index, model) in MODELS.iter().enumerate() {
-                                ui.selectable_value(
-                                    &mut app.ai_compare.target_model_index,
-                                    index,
-                                    *model,
-                                );
-                            }
-                        });
-                    ui.checkbox(
-                        &mut app.ai_compare.include_current_prompt,
-                        "Include current prompt",
-                    );
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Purposes:");
-                    for (index, purpose) in PURPOSES.iter().enumerate() {
-                        if index < app.ai_compare.purpose_checked.len() {
-                            ui.checkbox(&mut app.ai_compare.purpose_checked[index], *purpose);
-                        }
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Generation presets:");
-                    for (index, preset) in
-                        tg_caption::presets::GENERATION_PRESETS.iter().enumerate()
-                    {
-                        if index < app.ai_compare.preset_checked.len() {
-                            ui.checkbox(&mut app.ai_compare.preset_checked[index], preset.name);
-                        }
-                    }
-                    ui.weak("(current settings always included)");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Sample images (first selected):");
-                    ui.add_enabled_ui(!running, |ui| {
-                        ui.add(egui::DragValue::new(&mut app.ai_compare.image_count).range(1..=50));
-                    });
-                    let count = prompt_candidates(&app.ai_compare, &app.caption_prompt).len()
-                        * settings_candidates(
-                            &app.ai_compare,
-                            &crate::presets::capture_caption_settings(app),
-                        )
-                        .len();
-                    ui.weak(format!("{count} candidate configurations"));
-                });
-            });
-
-            ui.group(|ui| {
-                ui.strong("AI judge");
-                ui.horizontal(|ui| {
-                    ui.label("Judge source:");
-                    ui.selectable_value(
-                        &mut app.ai_compare.judge_local,
-                        true,
-                        "Local GGUF (in-app, no server)",
-                    );
-                    ui.selectable_value(
-                        &mut app.ai_compare.judge_local,
-                        false,
-                        "OpenAI server (URL)",
-                    );
-                });
-                if app.ai_compare.judge_local {
-                    if app.ai_compare.gguf_paths.is_empty() {
-                        ui.weak(
-                            "No GGUF models found in the Hugging Face cache or the app \
-                             models directory.",
-                        );
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.label("Judge GGUF");
-                            let current = app
-                                .ai_compare
-                                .gguf_paths
-                                .get(app.ai_compare.gguf_index)
-                                .map(|path| path.display().to_string())
-                                .unwrap_or_default();
-                            egui::ComboBox::from_id_salt("ai_judge_gguf")
-                                .selected_text(current)
-                                .show_ui(ui, |ui| {
-                                    for (index, path) in
-                                        app.ai_compare.gguf_paths.iter().enumerate()
-                                    {
-                                        ui.selectable_value(
-                                            &mut app.ai_compare.gguf_index,
-                                            index,
-                                            path.display().to_string(),
-                                        );
-                                    }
-                                });
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("GPU layers");
-                            ui.add(
-                                egui::DragValue::new(&mut app.ai_compare.judge_gpu_layers)
-                                    .range(-1..=999),
-                            );
-                            ui.label("Context");
-                            ui.add(
-                                egui::DragValue::new(&mut app.ai_compare.judge_ctx)
-                                    .range(2048..=262144),
-                            );
-                        });
-                    }
-                } else {
+                ui.group(|ui| {
+                    ui.strong("Candidates to compare");
                     ui.horizontal(|ui| {
-                        ui.label("Server URL");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut app.ai_compare.judge_base_url)
-                                .desired_width(280.0),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Model (empty = auto)");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut app.ai_compare.judge_model)
-                                .desired_width(200.0),
-                        );
-                        ui.label("API key");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut app.ai_compare.judge_api_key)
-                                .desired_width(140.0)
-                                .password(true),
-                        );
-                    });
-                }
-            });
-
-            if !app.ai_compare.console.is_empty() {
-                egui::ScrollArea::vertical()
-                    .id_salt("ai_console")
-                    .max_height(96.0)
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for line in &app.ai_compare.console {
-                            ui.label(line);
-                        }
-                    });
-            }
-
-            if let Some(verdict) = app.ai_compare.verdict.clone() {
-                ui.separator();
-                ui.strong("AI ranking (best first):");
-                for (rank, label) in verdict.ranking.iter().enumerate() {
-                    let description = app
-                        .ai_compare
-                        .candidates
-                        .iter()
-                        .find(|candidate| &candidate.label == label)
-                        .map(|candidate| candidate.description.clone())
-                        .unwrap_or_else(|| label.clone());
-                    let score = verdict.scores.get(label).copied().unwrap_or(0.0);
-                    ui.label(format!(
-                        "  {}. {label} (score {score:.1}) - {description}",
-                        rank + 1
-                    ));
-                }
-                if let Some(best) = &verdict.best {
-                    ui.label(format!("Winner: {best}"));
-                }
-                if !verdict.reasoning.is_empty() {
-                    ui.label(format!("Reasoning:\n{}", verdict.reasoning));
-                }
-                if !verdict.valid {
-                    ui.weak(
-                        "(Note: the judge response was not fully parseable; \
-                         showing a fallback ranking.)",
-                    );
-                }
-            }
-            if !app.ai_compare.image_order.is_empty() {
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("ai_results")
-                    .max_height(220.0)
-                    .show(ui, |ui| {
-                        egui::Grid::new("ai_results_grid").show(ui, |ui| {
-                            ui.strong("Image");
-                            for candidate in &app.ai_compare.candidates {
-                                ui.strong(candidate.label.clone());
-                            }
-                            ui.end_row();
-                            for key in app.ai_compare.image_order.clone() {
-                                ui.label(key.0.clone());
-                                let labels: Vec<String> = app
-                                    .ai_compare
-                                    .candidates
-                                    .iter()
-                                    .map(|candidate| candidate.label.clone())
-                                    .collect();
-                                let row = app.ai_compare.captions.get(&key).cloned();
-                                for label in &labels {
-                                    let caption = row
-                                        .as_ref()
-                                        .and_then(|row| row.get(label))
-                                        .cloned()
-                                        .unwrap_or_default();
-                                    let shown: String = caption.chars().take(40).collect();
-                                    let truncated = caption.chars().count() > 40;
-                                    let text = if truncated {
-                                        format!("{shown}...")
-                                    } else if shown.is_empty() {
-                                        "-".to_string()
-                                    } else {
-                                        shown
-                                    };
-                                    ui.label(text).on_hover_text(caption);
+                        ui.label("Prompt templates for:");
+                        let selected =
+                            MODELS[app.ai_compare.target_model_index.min(MODELS.len() - 1)];
+                        egui::ComboBox::from_id_salt("ai_target_model")
+                            .selected_text(selected)
+                            .show_ui(ui, |ui| {
+                                for (index, model) in MODELS.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut app.ai_compare.target_model_index,
+                                        index,
+                                        *model,
+                                    );
                                 }
-                                ui.end_row();
-                            }
-                        });
+                            });
+                        ui.checkbox(
+                            &mut app.ai_compare.include_current_prompt,
+                            "Include current prompt",
+                        );
                     });
-            }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Purposes:");
+                        for (index, purpose) in PURPOSES.iter().enumerate() {
+                            if index < app.ai_compare.purpose_checked.len() {
+                                ui.checkbox(&mut app.ai_compare.purpose_checked[index], *purpose);
+                            }
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Generation presets:");
+                        for (index, preset) in
+                            tg_caption::presets::GENERATION_PRESETS.iter().enumerate()
+                        {
+                            if index < app.ai_compare.preset_checked.len() {
+                                ui.checkbox(&mut app.ai_compare.preset_checked[index], preset.name);
+                            }
+                        }
+                        ui.weak("(current settings always included)");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Sample images (first selected):");
+                        ui.add_enabled_ui(!running, |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut app.ai_compare.image_count).range(1..=50),
+                            );
+                        });
+                        let count = prompt_candidates(&app.ai_compare, &app.caption_prompt).len()
+                            * settings_candidates(
+                                &app.ai_compare,
+                                &crate::presets::capture_caption_settings(app),
+                            )
+                            .len();
+                        ui.weak(format!("{count} candidate configurations"));
+                    });
+                });
 
-            ui.separator();
-            ui.horizontal(|ui| {
-                let label = if app.ai_compare.running {
-                    "Cancel Comparison"
-                } else {
-                    "Run AI Comparison"
-                };
-                if ui.button(label).clicked() {
-                    if app.ai_compare.running {
-                        app.ai_compare.cancel.store(true, Ordering::Relaxed);
-                        app.ai_compare
-                            .console
-                            .push("Comparison canceled.".to_string());
-                        finish_run(app);
-                    } else if app.visible_indices.is_empty() {
-                        app.ai_compare
-                            .console
-                            .push("Select at least one image first.".to_string());
-                    } else {
-                        let base = crate::presets::capture_caption_settings(app);
-                        let prompts =
-                            prompt_candidates(&app.ai_compare, &app.caption_prompt).clone();
-                        let variants = settings_candidates(&app.ai_compare, &base);
-                        let candidates = build_candidates(&prompts, &variants, &base);
-                        if candidates.is_empty() {
-                            app.ai_compare.console.push(
-                                "No candidates to compare. Add a prompt or select a \
-                                 purpose/preset."
-                                    .to_string(),
+                ui.group(|ui| {
+                    ui.strong("AI judge");
+                    ui.horizontal(|ui| {
+                        ui.label("Judge source:");
+                        ui.selectable_value(
+                            &mut app.ai_compare.judge_local,
+                            true,
+                            "Local GGUF (in-app, no server)",
+                        );
+                        ui.selectable_value(
+                            &mut app.ai_compare.judge_local,
+                            false,
+                            "OpenAI server (URL)",
+                        );
+                    });
+                    if app.ai_compare.judge_local {
+                        if app.ai_compare.gguf_paths.is_empty() {
+                            ui.weak(
+                                "No GGUF models found in the Hugging Face cache or the app \
+                             models directory.",
                             );
                         } else {
-                            let count = candidates.len();
-                            app.ai_compare.candidates = candidates;
-                            app.ai_compare.candidate_index = 0;
-                            app.ai_compare.captions.clear();
-                            app.ai_compare.image_order.clear();
-                            app.ai_compare.verdict = None;
-                            app.ai_compare.console.push(format!(
-                                "Comparing {count} candidates on {} images...",
-                                app.ai_compare
-                                    .image_count
-                                    .max(1)
-                                    .min(app.visible_indices.len() as i32)
-                            ));
-                            app.ai_compare.cancel = Arc::new(AtomicBool::new(false));
-                            app.ai_compare.running = true;
-                            start_candidate_run(app);
+                            ui.horizontal(|ui| {
+                                ui.label("Judge GGUF");
+                                let current = app
+                                    .ai_compare
+                                    .gguf_paths
+                                    .get(app.ai_compare.gguf_index)
+                                    .map(|path| path.display().to_string())
+                                    .unwrap_or_default();
+                                egui::ComboBox::from_id_salt("ai_judge_gguf")
+                                    .selected_text(current)
+                                    .show_ui(ui, |ui| {
+                                        for (index, path) in
+                                            app.ai_compare.gguf_paths.iter().enumerate()
+                                        {
+                                            ui.selectable_value(
+                                                &mut app.ai_compare.gguf_index,
+                                                index,
+                                                path.display().to_string(),
+                                            );
+                                        }
+                                    });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("GPU layers");
+                                ui.add(
+                                    egui::DragValue::new(&mut app.ai_compare.judge_gpu_layers)
+                                        .range(-1..=999),
+                                );
+                                ui.label("Context");
+                                ui.add(
+                                    egui::DragValue::new(&mut app.ai_compare.judge_ctx)
+                                        .range(2048..=262144),
+                                );
+                            });
                         }
-                    }
-                }
-                let winner_ready = app
-                    .ai_compare
-                    .verdict
-                    .as_ref()
-                    .and_then(|verdict| verdict.best.clone())
-                    .is_some();
-                if ui
-                    .add_enabled(!running && winner_ready, egui::Button::new("Apply Winner"))
-                    .clicked()
-                {
-                    apply_winner(app);
-                }
-                ui.add_enabled_ui(!running, |ui| {
-                    if ui.button("Close").clicked() {
-                        close_clicked = true;
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.label("Server URL");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.ai_compare.judge_base_url)
+                                    .desired_width(ui.available_width().min(280.0)),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Model (empty = auto)");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.ai_compare.judge_model)
+                                    .desired_width(200.0),
+                            );
+                            ui.label("API key");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.ai_compare.judge_api_key)
+                                    .desired_width(140.0)
+                                    .password(true),
+                            );
+                        });
                     }
                 });
+
+                if !app.ai_compare.console.is_empty() {
+                    egui::ScrollArea::vertical()
+                        .id_salt("ai_console")
+                        .max_height(96.0)
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for line in &app.ai_compare.console {
+                                ui.label(line);
+                            }
+                        });
+                }
+
+                if let Some(verdict) = app.ai_compare.verdict.clone() {
+                    ui.separator();
+                    ui.strong("AI ranking (best first):");
+                    for (rank, label) in verdict.ranking.iter().enumerate() {
+                        let description = app
+                            .ai_compare
+                            .candidates
+                            .iter()
+                            .find(|candidate| &candidate.label == label)
+                            .map(|candidate| candidate.description.clone())
+                            .unwrap_or_else(|| label.clone());
+                        let score = verdict.scores.get(label).copied().unwrap_or(0.0);
+                        ui.label(format!(
+                            "  {}. {label} (score {score:.1}) - {description}",
+                            rank + 1
+                        ));
+                    }
+                    if let Some(best) = &verdict.best {
+                        ui.label(format!("Winner: {best}"));
+                    }
+                    if !verdict.reasoning.is_empty() {
+                        ui.label(format!("Reasoning:\n{}", verdict.reasoning));
+                    }
+                    if !verdict.valid {
+                        ui.weak(
+                            "(Note: the judge response was not fully parseable; \
+                         showing a fallback ranking.)",
+                        );
+                    }
+                }
+                if !app.ai_compare.image_order.is_empty() {
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt("ai_results")
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new("ai_results_grid").show(ui, |ui| {
+                                ui.strong("Image");
+                                for candidate in &app.ai_compare.candidates {
+                                    ui.strong(candidate.label.clone());
+                                }
+                                ui.end_row();
+                                for key in app.ai_compare.image_order.clone() {
+                                    ui.label(key.0.clone());
+                                    let labels: Vec<String> = app
+                                        .ai_compare
+                                        .candidates
+                                        .iter()
+                                        .map(|candidate| candidate.label.clone())
+                                        .collect();
+                                    let row = app.ai_compare.captions.get(&key).cloned();
+                                    for label in &labels {
+                                        let caption = row
+                                            .as_ref()
+                                            .and_then(|row| row.get(label))
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        let shown: String = caption.chars().take(40).collect();
+                                        let truncated = caption.chars().count() > 40;
+                                        let text = if truncated {
+                                            format!("{shown}...")
+                                        } else if shown.is_empty() {
+                                            "-".to_string()
+                                        } else {
+                                            shown
+                                        };
+                                        ui.label(text).on_hover_text(caption);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let label = if app.ai_compare.running {
+                        "Cancel Comparison"
+                    } else {
+                        "Run AI Comparison"
+                    };
+                    if ui.button(label).clicked() {
+                        if app.ai_compare.running {
+                            app.ai_compare.cancel.store(true, Ordering::Relaxed);
+                            app.ai_compare
+                                .console
+                                .push("Comparison canceled.".to_string());
+                            finish_run(app);
+                        } else if app.visible_indices.is_empty() {
+                            app.ai_compare
+                                .console
+                                .push("Select at least one image first.".to_string());
+                        } else {
+                            let base = crate::presets::capture_caption_settings(app);
+                            let prompts =
+                                prompt_candidates(&app.ai_compare, &app.caption_prompt).clone();
+                            let variants = settings_candidates(&app.ai_compare, &base);
+                            let candidates = build_candidates(&prompts, &variants, &base);
+                            if candidates.is_empty() {
+                                app.ai_compare.console.push(
+                                    "No candidates to compare. Add a prompt or select a \
+                                 purpose/preset."
+                                        .to_string(),
+                                );
+                            } else {
+                                let count = candidates.len();
+                                app.ai_compare.candidates = candidates;
+                                app.ai_compare.candidate_index = 0;
+                                app.ai_compare.captions.clear();
+                                app.ai_compare.image_order.clear();
+                                app.ai_compare.verdict = None;
+                                app.ai_compare.console.push(format!(
+                                    "Comparing {count} candidates on {} images...",
+                                    app.ai_compare
+                                        .image_count
+                                        .max(1)
+                                        .min(app.visible_indices.len() as i32)
+                                ));
+                                app.ai_compare.cancel = Arc::new(AtomicBool::new(false));
+                                app.ai_compare.running = true;
+                                start_candidate_run(app);
+                            }
+                        }
+                    }
+                    let winner_ready = app
+                        .ai_compare
+                        .verdict
+                        .as_ref()
+                        .and_then(|verdict| verdict.best.clone())
+                        .is_some();
+                    if ui
+                        .add_enabled(!running && winner_ready, egui::Button::new("Apply Winner"))
+                        .clicked()
+                    {
+                        apply_winner(app);
+                    }
+                    ui.add_enabled_ui(!running, |ui| {
+                        if ui.button("Close").clicked() {
+                            close_clicked = true;
+                        }
+                    });
+                });
             });
-        });
+    });
     if !is_open || close_clicked {
         app.ai_compare.open = false;
         if app.ai_compare.running {

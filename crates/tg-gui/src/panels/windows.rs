@@ -77,11 +77,17 @@ pub fn dupes_window(ctx: &egui::Context, app: &mut TagGuiApp) {
     let mut is_open = app.dupes_open;
     let mut clicked = None;
     let mut start = false;
-    egui::Window::new("Near-duplicate images")
+    crate::layout::constrain(
+        egui::Window::new("Near-duplicate images"),
+        ctx,
+        560.0,
+    )
         .id(egui::Id::new("near_duplicates"))
-        .default_width(560.0)
         .open(&mut is_open)
         .show(ctx, |ui| {
+            egui::ScrollArea::both()
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
             ui.label("Finding duplicates changes nothing.");
             egui::Grid::new("dupes_options")
                 .num_columns(2)
@@ -163,6 +169,7 @@ pub fn dupes_window(ctx: &egui::Context, app: &mut TagGuiApp) {
                 }
             });
             ui.label("Nothing is ever deleted.");
+            });
         });
     if !is_open {
         app.dupes_confirm_move = false;
@@ -184,7 +191,7 @@ pub fn dupes_window(ctx: &egui::Context, app: &mut TagGuiApp) {
             })
             .unwrap_or_default();
         let mut decision = None;
-        egui::Window::new("Move duplicate images?")
+        crate::layout::constrain(egui::Window::new("Move duplicate images?"), ctx, 360.0)
             .id(egui::Id::new("move_duplicates_confirm"))
             .collapsible(false)
             .resizable(false)
@@ -264,66 +271,71 @@ pub fn health_window(ctx: &egui::Context, app: &mut TagGuiApp) {
     }
     let mut is_open = app.health_open;
     let mut clicked = None;
-    egui::Window::new("Dataset health")
+    crate::layout::constrain(egui::Window::new("Dataset health"), ctx, 560.0)
         .id(egui::Id::new("dataset_health"))
-        .default_width(560.0)
         .open(&mut is_open)
         .show(ctx, |ui| {
-            let options = &mut app.health_options;
-            egui::Grid::new("health_options")
-                .num_columns(2)
+            egui::ScrollArea::both()
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    ui.label("Min side (px)");
-                    ui.add(egui::DragValue::new(&mut options.min_side).range(0..=100_000));
-                    ui.end_row();
-                    ui.label("Min tags");
-                    ui.add(egui::DragValue::new(&mut options.min_tags).range(0..=10_000));
-                    ui.end_row();
-                    ui.label("Max tags");
-                    ui.add(egui::DragValue::new(&mut options.max_tags).range(0..=100_000));
-                    ui.end_row();
-                    ui.label("Max caption chars");
-                    ui.add(
-                        egui::DragValue::new(&mut options.max_caption_chars).range(0..=1_000_000),
-                    );
-                    ui.end_row();
-                });
-            if ui
-                .button("Run check")
-                .on_hover_text("Check every loaded image. Nothing is modified.")
-                .clicked()
-            {
-                let separator = app.settings.effective_tag_separator();
-                app.health_issues =
-                    tg_core::health::check(&app.images, &app.health_options, &separator);
-            }
-            ui.separator();
-            if app.health_issues.is_empty() {
-                ui.label("No issues listed. Run check scans the loaded images.");
-            }
-            for (kind, count) in tg_core::health::summarize(&app.health_issues) {
-                ui.label(format!("{count} images: {}", kind.label()));
-            }
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .max_height(300.0)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for issue in &app.health_issues {
-                        let name = app
-                            .images
-                            .get(issue.index)
-                            .and_then(|image| image.path.file_name())
-                            .map(|name| name.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| String::from("?"));
-                        let text = format!("{name} - {} - {}", issue.kind.label(), issue.detail);
-                        if ui
-                            .selectable_label(app.selected == Some(issue.index), text)
-                            .clicked()
-                        {
-                            clicked = Some(issue.index);
-                        }
+                    let options = &mut app.health_options;
+                    egui::Grid::new("health_options")
+                        .num_columns(2)
+                        .show(ui, |ui| {
+                            ui.label("Min side (px)");
+                            ui.add(egui::DragValue::new(&mut options.min_side).range(0..=100_000));
+                            ui.end_row();
+                            ui.label("Min tags");
+                            ui.add(egui::DragValue::new(&mut options.min_tags).range(0..=10_000));
+                            ui.end_row();
+                            ui.label("Max tags");
+                            ui.add(egui::DragValue::new(&mut options.max_tags).range(0..=100_000));
+                            ui.end_row();
+                            ui.label("Max caption chars");
+                            ui.add(
+                                egui::DragValue::new(&mut options.max_caption_chars)
+                                    .range(0..=1_000_000),
+                            );
+                            ui.end_row();
+                        });
+                    if ui
+                        .button("Run check")
+                        .on_hover_text("Check every loaded image. Nothing is modified.")
+                        .clicked()
+                    {
+                        let separator = app.settings.effective_tag_separator();
+                        app.health_issues =
+                            tg_core::health::check(&app.images, &app.health_options, &separator);
                     }
+                    ui.separator();
+                    if app.health_issues.is_empty() {
+                        ui.label("No issues listed. Run check scans the loaded images.");
+                    }
+                    for (kind, count) in tg_core::health::summarize(&app.health_issues) {
+                        ui.label(format!("{count} images: {}", kind.label()));
+                    }
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for issue in &app.health_issues {
+                                let name = app
+                                    .images
+                                    .get(issue.index)
+                                    .and_then(|image| image.path.file_name())
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| String::from("?"));
+                                let text =
+                                    format!("{name} - {} - {}", issue.kind.label(), issue.detail);
+                                if ui
+                                    .selectable_label(app.selected == Some(issue.index), text)
+                                    .clicked()
+                                {
+                                    clicked = Some(issue.index);
+                                }
+                            }
+                        });
                 });
         });
     app.health_open = is_open;
@@ -357,111 +369,118 @@ pub fn review_window(ctx: &egui::Context, app: &mut TagGuiApp) {
     let mut select: Option<usize> = None;
     let mut retry = false;
     let mut clear_flags = false;
-    egui::Window::new("Review captions")
+    crate::layout::constrain(egui::Window::new("Review captions"), ctx, 460.0)
         .id(egui::Id::new("review_captions"))
-        .default_width(460.0)
         .open(&mut is_open)
         .show(ctx, |ui| {
-            ui.label(format!(
+            egui::ScrollArea::both()
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.label(format!(
                 "Reviewed {reviewed_visible} / {visible_count} visible, {flagged_count} flagged"
             ));
-            ui.separator();
-            match app
-                .selected
-                .and_then(|index| app.images.get(index).map(|image| (index, image)))
-            {
-                Some((index, image)) => {
-                    let name = image
-                        .path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| String::from("?"));
-                    let status = if app.reviewed.contains(&index) {
-                        "Approved"
-                    } else if app.flagged.contains(&index) {
-                        "Flagged"
-                    } else {
-                        "Not reviewed"
-                    };
-                    ui.strong(name);
-                    ui.label(format!("Status: {status}"));
-                    let caption = image.tags.join(&separator);
-                    egui::ScrollArea::vertical()
-                        .max_height(220.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.add(egui::Label::new(caption).wrap());
-                        });
-                }
-                None => {
-                    ui.label("No image selected.");
-                }
-            }
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Previous").clicked() {
-                    step = Some(-1);
-                }
-                if ui.button("Next").clicked() {
-                    step = Some(1);
-                }
-                let has_selection = app.selected.is_some();
-                if ui
-                    .add_enabled(has_selection, egui::Button::new("Approve"))
-                    .on_hover_text("Mark reviewed and go to the next undecided image.")
-                    .clicked()
-                {
-                    approve = true;
-                }
-                if ui
-                    .add_enabled(has_selection, egui::Button::new("Flag"))
-                    .on_hover_text("Flag for a retry and go to the next undecided image.")
-                    .clicked()
-                {
-                    flag = true;
-                }
-                if ui
-                    .button("Next unreviewed")
-                    .on_hover_text("Jump to the next image that is neither approved nor flagged.")
-                    .clicked()
-                {
-                    next_unreviewed = true;
-                }
-            });
-            ui.separator();
-            egui::CollapsingHeader::new(format!("Flagged ({flagged_count})"))
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let retry_button = ui.add_enabled(
-                            !app.caption_running && flagged_count > 0,
-                            egui::Button::new("Retry flagged"),
-                        );
-                        retry = retry_button.clicked();
-                        let clear_button =
-                            ui.add_enabled(flagged_count > 0, egui::Button::new("Clear flags"));
-                        clear_flags = clear_button.clicked();
+                    ui.separator();
+                    match app
+                        .selected
+                        .and_then(|index| app.images.get(index).map(|image| (index, image)))
+                    {
+                        Some((index, image)) => {
+                            let name = image
+                                .path
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| String::from("?"));
+                            let status = if app.reviewed.contains(&index) {
+                                "Approved"
+                            } else if app.flagged.contains(&index) {
+                                "Flagged"
+                            } else {
+                                "Not reviewed"
+                            };
+                            ui.strong(name);
+                            ui.label(format!("Status: {status}"));
+                            let caption = image.tags.join(&separator);
+                            egui::ScrollArea::vertical()
+                                .max_height(220.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.add(egui::Label::new(caption).wrap());
+                                });
+                        }
+                        None => {
+                            ui.label("No image selected.");
+                        }
+                    }
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Previous").clicked() {
+                            step = Some(-1);
+                        }
+                        if ui.button("Next").clicked() {
+                            step = Some(1);
+                        }
+                        let has_selection = app.selected.is_some();
+                        if ui
+                            .add_enabled(has_selection, egui::Button::new("Approve"))
+                            .on_hover_text("Mark reviewed and go to the next undecided image.")
+                            .clicked()
+                        {
+                            approve = true;
+                        }
+                        if ui
+                            .add_enabled(has_selection, egui::Button::new("Flag"))
+                            .on_hover_text("Flag for a retry and go to the next undecided image.")
+                            .clicked()
+                        {
+                            flag = true;
+                        }
+                        if ui
+                            .button("Next unreviewed")
+                            .on_hover_text(
+                                "Jump to the next image that is neither approved nor flagged.",
+                            )
+                            .clicked()
+                        {
+                            next_unreviewed = true;
+                        }
                     });
-                    let mut flagged: Vec<usize> = app.flagged.iter().copied().collect();
-                    flagged.sort_unstable();
-                    egui::ScrollArea::vertical()
-                        .max_height(160.0)
-                        .auto_shrink([false, true])
+                    ui.separator();
+                    egui::CollapsingHeader::new(format!("Flagged ({flagged_count})"))
+                        .default_open(false)
                         .show(ui, |ui| {
-                            for index in flagged {
-                                let name = app
-                                    .images
-                                    .get(index)
-                                    .and_then(|image| image.path.file_name())
-                                    .map(|name| name.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| String::from("?"));
-                                if ui
-                                    .selectable_label(app.selected == Some(index), name)
-                                    .clicked()
-                                {
-                                    select = Some(index);
-                                }
-                            }
+                            ui.horizontal(|ui| {
+                                let retry_button = ui.add_enabled(
+                                    !app.caption_running && flagged_count > 0,
+                                    egui::Button::new("Retry flagged"),
+                                );
+                                retry = retry_button.clicked();
+                                let clear_button = ui.add_enabled(
+                                    flagged_count > 0,
+                                    egui::Button::new("Clear flags"),
+                                );
+                                clear_flags = clear_button.clicked();
+                            });
+                            let mut flagged: Vec<usize> = app.flagged.iter().copied().collect();
+                            flagged.sort_unstable();
+                            egui::ScrollArea::vertical()
+                                .max_height(160.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for index in flagged {
+                                        let name = app
+                                            .images
+                                            .get(index)
+                                            .and_then(|image| image.path.file_name())
+                                            .map(|name| name.to_string_lossy().into_owned())
+                                            .unwrap_or_else(|| String::from("?"));
+                                        if ui
+                                            .selectable_label(app.selected == Some(index), name)
+                                            .clicked()
+                                        {
+                                            select = Some(index);
+                                        }
+                                    }
+                                });
                         });
                 });
         });
@@ -500,7 +519,7 @@ pub fn caption_confirm_window(ctx: &egui::Context, app: &mut TagGuiApp) {
     if !app.caption_confirm_open {
         return;
     }
-    egui::Window::new("Generate Captions")
+    crate::layout::constrain(egui::Window::new("Generate Captions"), ctx, 360.0)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])

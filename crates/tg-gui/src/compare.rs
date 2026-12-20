@@ -181,137 +181,140 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
     }
     ctx.request_repaint_after(std::time::Duration::from_millis(200));
     let mut is_open = app.compare.open;
-    egui::Window::new("Compare Prompts")
+    crate::layout::constrain(egui::Window::new("Compare Prompts"), ctx, 720.0)
         .id(egui::Id::new("compare_prompts"))
-        .default_width(720.0)
         .open(&mut is_open)
         .show(ctx, |ui| {
-            poll(app);
-            let state = &mut app.compare;
-            let running = state.running;
+            egui::ScrollArea::both()
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    poll(app);
+                    let state = &mut app.compare;
+                    let running = state.running;
 
-            ui.horizontal(|ui| {
-                ui.label("Prompt A");
-            });
-            ui.add(
-                egui::TextEdit::multiline(&mut state.prompt_a)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
-            );
-            ui.label("Prompt B");
-            ui.add(
-                egui::TextEdit::multiline(&mut state.prompt_b)
-                    .hint_text("Enter a second prompt to compare against")
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
-            );
-            ui.horizontal(|ui| {
-                ui.label("Images (first selected)");
-                ui.add_enabled_ui(!running, |ui| {
-                    ui.add(egui::DragValue::new(&mut state.image_count).range(1..=100));
-                });
-            });
-            ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("Prompt A");
+                    });
+                    ui.add(
+                        egui::TextEdit::multiline(&mut state.prompt_a)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.label("Prompt B");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut state.prompt_b)
+                            .hint_text("Enter a second prompt to compare against")
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("Images (first selected)");
+                        ui.add_enabled_ui(!running, |ui| {
+                            ui.add(egui::DragValue::new(&mut state.image_count).range(1..=100));
+                        });
+                    });
+                    ui.separator();
 
-            // Buttons.
-            let start_clicked = ui
-                .horizontal(|ui| {
-                    let button_label = if running && state.canceling {
-                        "Canceling..."
-                    } else if running {
-                        "Cancel Comparison"
-                    } else {
-                        "Start Comparison"
-                    };
+                    // Buttons.
                     let start_clicked = ui
-                        .add_enabled(!state.canceling, egui::Button::new(button_label))
-                        .clicked();
-                    ui.add_enabled_ui(!running, |ui| {
-                        if ui.button("Close").clicked() {
-                            state.open = false;
+                        .horizontal(|ui| {
+                            let button_label = if running && state.canceling {
+                                "Canceling..."
+                            } else if running {
+                                "Cancel Comparison"
+                            } else {
+                                "Start Comparison"
+                            };
+                            let start_clicked = ui
+                                .add_enabled(!state.canceling, egui::Button::new(button_label))
+                                .clicked();
+                            ui.add_enabled_ui(!running, |ui| {
+                                if ui.button("Close").clicked() {
+                                    state.open = false;
+                                }
+                            });
+                            start_clicked
+                        })
+                        .inner;
+                    if start_clicked {
+                        let state = &mut app.compare;
+                        if state.running {
+                            // cancel_current_run: signal cancel, then finish up
+                            // immediately like the Python dialog does (late
+                            // signals are ignored because we stop polling).
+                            state.cancel.store(true, Ordering::Relaxed);
+                            state.running = false;
+                            state.canceling = false;
+                            state.workers.clear();
+                            state.receiver = None;
+                            state.show_results = true;
+                        } else if app.visible_indices.is_empty() {
+                            // QMessageBox: "Select at least one image first."
+                            state
+                                .console
+                                .push("Select at least one image first.".to_owned());
+                        } else if state.prompt_b.trim().is_empty() {
+                            // QMessageBox: "Enter a second prompt to compare against."
+                            state
+                                .console
+                                .push("Enter a second prompt to compare against.".to_owned());
+                        } else {
+                            state.captions.clear();
+                            state.console.clear();
+                            state.show_results = false;
+                            state.cancel = Arc::new(AtomicBool::new(false));
+                            state.receiver = None;
+                            state.pending_a = true;
+                            state.running = true;
+                            state.canceling = false;
+                            start_next_run(app);
                         }
-                    });
-                    start_clicked
-                })
-                .inner;
-            if start_clicked {
-                let state = &mut app.compare;
-                if state.running {
-                    // cancel_current_run: signal cancel, then finish up
-                    // immediately like the Python dialog does (late
-                    // signals are ignored because we stop polling).
-                    state.cancel.store(true, Ordering::Relaxed);
-                    state.running = false;
-                    state.canceling = false;
-                    state.workers.clear();
-                    state.receiver = None;
-                    state.show_results = true;
-                } else if app.visible_indices.is_empty() {
-                    // QMessageBox: "Select at least one image first."
-                    state
-                        .console
-                        .push("Select at least one image first.".to_owned());
-                } else if state.prompt_b.trim().is_empty() {
-                    // QMessageBox: "Enter a second prompt to compare against."
-                    state
-                        .console
-                        .push("Enter a second prompt to compare against.".to_owned());
-                } else {
-                    state.captions.clear();
-                    state.console.clear();
-                    state.show_results = false;
-                    state.cancel = Arc::new(AtomicBool::new(false));
-                    state.receiver = None;
-                    state.pending_a = true;
-                    state.running = true;
-                    state.canceling = false;
-                    start_next_run(app);
-                }
-            }
-            let state = &mut app.compare;
+                    }
+                    let state = &mut app.compare;
 
-            // Console (hidden until a run starts, like the Qt version).
-            if !state.console.is_empty() {
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("compare_console")
-                    .max_height(90.0)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for line in &state.console {
-                            ui.label(line);
-                        }
-                    });
-            }
+                    // Console (hidden until a run starts, like the Qt version).
+                    if !state.console.is_empty() {
+                        ui.separator();
+                        egui::ScrollArea::vertical()
+                            .id_salt("compare_console")
+                            .max_height(90.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for line in &state.console {
+                                    ui.label(line);
+                                }
+                            });
+                    }
 
-            // Results table.
-            if state.show_results {
-                ui.separator();
-                egui::Grid::new("compare_results").show(ui, |ui| {
-                    ui.strong("Image");
-                    ui.strong("Prompt A");
-                    ui.strong("Prompt B");
-                    ui.end_row();
-                    for (row, captions) in &state.captions {
-                        let name = app
-                            .images
-                            .get(*row)
-                            .map(|image| {
-                                image
-                                    .path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned()
-                            })
-                            .unwrap_or_default();
-                        ui.label(name);
-                        ui.label(&captions[0]);
-                        ui.label(&captions[1]);
-                        ui.end_row();
+                    // Results table.
+                    if state.show_results {
+                        ui.separator();
+                        egui::Grid::new("compare_results").show(ui, |ui| {
+                            ui.strong("Image");
+                            ui.strong("Prompt A");
+                            ui.strong("Prompt B");
+                            ui.end_row();
+                            for (row, captions) in &state.captions {
+                                let name = app
+                                    .images
+                                    .get(*row)
+                                    .map(|image| {
+                                        image
+                                            .path
+                                            .file_name()
+                                            .unwrap_or_default()
+                                            .to_string_lossy()
+                                            .into_owned()
+                                    })
+                                    .unwrap_or_default();
+                                ui.label(name);
+                                ui.label(&captions[0]);
+                                ui.label(&captions[1]);
+                                ui.end_row();
+                            }
+                        });
                     }
                 });
-            }
         });
     app.compare.open = is_open;
 }
