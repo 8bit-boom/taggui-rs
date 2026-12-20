@@ -539,6 +539,11 @@ one from the drop-down:
 * **Describe with tags as hints** - uses `{tags}` as hints the model may
   ignore when they do not match the image.
 
+**Prompt template picker.** The editor has the same prompt template library as
+the Auto-Captioner (target model, purpose, captioning model). Choose them and
+press **Use as prompt** to set the step's prompt, with no need to leave the
+window.
+
 **Combining a recipe with a prompt template.** A recipe normally replaces the
 step's prompt. Tick **Add to the current prompt instead of replacing it**
 before choosing the recipe and the prompt is kept (for example one made with

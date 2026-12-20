@@ -627,6 +627,7 @@ fn step_editor(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize, running: bo
             };
             app.chain.steps[index].caption_position = position.as_str().to_string();
         }
+        template_picker(ui, app, index);
         let append_id = ui.id().with("recipe_append");
         let mut append: bool = ui.data(|data| data.get_temp(append_id)).unwrap_or(false);
         if ui
@@ -665,6 +666,61 @@ fn step_editor(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize, running: bo
             ui.data_mut(|data| data.insert_temp(pick_id, pick));
         });
     });
+}
+
+/// Base prompt for a step from the prompt template library (target model +
+/// purpose + captioning-model suffix), the same one the Auto-Captioner offers.
+/// Combine with a recipe by choosing the template first, then a recipe with
+/// "Add to the current prompt" ticked.
+fn template_picker(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize) {
+    use tg_caption::prompt_templates::{CAPTIONERS, PURPOSES};
+    let pick_id = ui.id().with("chain_template_pick");
+    let (mut model, mut purpose, mut captioner): (usize, usize, usize) =
+        ui.data(|data| data.get_temp(pick_id)).unwrap_or((0, 0, 0));
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Prompt template:");
+        egui::ComboBox::from_id_salt("chain_tpl_model")
+            .selected_text(crate::panels::TEMPLATE_MODELS[model])
+            .show_ui(ui, |ui| {
+                for (i, name) in crate::panels::TEMPLATE_MODELS.iter().enumerate() {
+                    ui.selectable_value(&mut model, i, *name);
+                }
+            });
+        egui::ComboBox::from_id_salt("chain_tpl_purpose")
+            .selected_text(PURPOSES[purpose])
+            .show_ui(ui, |ui| {
+                for (i, name) in PURPOSES.iter().enumerate() {
+                    ui.selectable_value(&mut purpose, i, *name);
+                }
+            });
+        egui::ComboBox::from_id_salt("chain_tpl_captioner")
+            .selected_text(CAPTIONERS[captioner])
+            .show_ui(ui, |ui| {
+                for (i, name) in CAPTIONERS.iter().enumerate() {
+                    ui.selectable_value(&mut captioner, i, *name);
+                }
+            });
+        if ui
+            .button("Use as prompt")
+            .on_hover_text("Replace this step's prompt with the template. Add a tags/merge recipe after it with \"Add to the current prompt\" ticked.")
+            .clicked()
+        {
+            if let Some(text) = crate::panels::build_template_prompt(
+                crate::panels::TEMPLATE_MODELS[model],
+                PURPOSES[purpose],
+                CAPTIONERS[captioner],
+            ) {
+                app.chain.steps[index].prompt = text;
+                app.chain.console.push(format!(
+                    "Step {}: prompt set from the {} / {} template.",
+                    index + 1,
+                    crate::panels::TEMPLATE_MODELS[model],
+                    PURPOSES[purpose]
+                ));
+            }
+        }
+    });
+    ui.data_mut(|data| data.insert_temp(pick_id, (model, purpose, captioner)));
 }
 
 pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
