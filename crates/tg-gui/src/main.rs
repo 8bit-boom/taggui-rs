@@ -1,31 +1,8 @@
 //! taggui-rs entry point: loads settings and starts the eframe app.
 
-mod ai_compare;
-mod app;
-mod chains;
-mod compare;
-mod convert;
-#[cfg(not(test))]
-mod crashlog;
-mod extras;
-mod logging;
-mod panels;
-mod presets;
-mod runner;
-mod settings_dialog;
-mod tag_list;
-mod vllm_server;
-
-#[cfg(not(test))]
 use tg_core::settings::{default_config_path, Settings};
+use tg_gui::{app, crashlog, logging, presets};
 
-// `cargo test` on a binary crate builds main.rs as a test harness, which
-// fails with "multiple definition of main" once unit tests live in the same
-// modules; provide an empty test-mode main.
-#[cfg(test)]
-fn main() {}
-
-#[cfg(not(test))]
 fn main() -> Result<(), eframe::Error> {
     if let Some(code) = crashlog::supervise() {
         std::process::exit(code);

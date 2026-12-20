@@ -61,14 +61,12 @@ pub fn open_log_dir() {
 /// Marker file: present while the app is running, removed on a clean
 /// exit. Finding it at startup means the previous run died abruptly
 /// (native crash, killed process) without being able to say why.
-#[cfg(not(test))]
 fn running_marker() -> PathBuf {
     log_dir().join("running.lock")
 }
 
 /// Record that a session started. Returns `true` if the previous one did
 /// not exit cleanly.
-#[cfg(not(test))]
 pub fn mark_session_start() -> bool {
     let marker = running_marker();
     let crashed = marker.exists();
@@ -77,7 +75,6 @@ pub fn mark_session_start() -> bool {
 }
 
 /// Record a clean shutdown.
-#[cfg(not(test))]
 pub fn mark_clean_exit() {
     let _ = std::fs::remove_file(running_marker());
 }
@@ -87,7 +84,6 @@ pub fn mark_clean_exit() {
 /// File writes are synchronous (no background thread): a native crash
 /// kills the process instantly, and a buffered writer would lose exactly
 /// the last lines that explain it.
-#[cfg(not(test))]
 pub fn init() {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;

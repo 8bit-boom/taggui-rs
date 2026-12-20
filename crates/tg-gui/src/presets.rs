@@ -547,7 +547,6 @@ pub fn sync_model_settings(app: &mut crate::app::TagGuiApp) {
 
 /// Startup: bring back the form as it was when the app last closed, then
 /// the settings remembered for that model.
-#[cfg_attr(test, allow(dead_code))]
 pub fn restore_startup_form(app: &mut crate::app::TagGuiApp) {
     if let Some(form) = app.settings.last_caption_form.clone() {
         apply_caption_settings(app, &form);
