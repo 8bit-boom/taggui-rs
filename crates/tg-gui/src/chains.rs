@@ -482,6 +482,53 @@ pub struct Hint {
     /// A problem (true) or a confirmation of what the step reads (false).
     pub warn: bool,
     pub text: String,
+    /// A one-click repair for the problem, when there is one.
+    pub fix: Option<Fix>,
+}
+
+/// A one-click repair offered next to a warning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fix {
+    /// Append the captions or tags block for the ticked inputs to the prompt.
+    AddInputsBlock,
+    /// Tick these (earlier tagger) steps as inputs.
+    PickTaggers(Vec<u32>),
+    /// Stop keeping the step's output out of the caption file.
+    WriteToFile,
+}
+
+impl Fix {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::AddInputsBlock => "Add inputs to prompt",
+            Self::PickTaggers(_) => "Pick the tagger",
+            Self::WriteToFile => "Write to caption file",
+        }
+    }
+}
+
+/// Apply `fix` to step `index` (0-based).
+pub fn apply_fix(steps: &mut [CaptionSettings], index: usize, fix: &Fix) {
+    let number = index as u32 + 1;
+    match fix {
+        Fix::AddInputsBlock => {
+            let inputs = effective_inputs(&steps[index], number);
+            let tags_only = !inputs.is_empty()
+                && inputs
+                    .iter()
+                    .all(|n| steps.get(*n as usize - 1).is_some_and(is_tagger));
+            let recipe = if tags_only { 1 } else { 0 };
+            steps[index].prompt = apply_recipe(&steps[index].prompt, recipe, true);
+        }
+        Fix::PickTaggers(numbers) => {
+            for number in numbers {
+                toggle_input(&mut steps[index].input_steps, *number, true);
+            }
+        }
+        Fix::WriteToFile => {
+            steps[index].caption_position = CaptionPosition::AfterLastTag.as_str().to_string();
+        }
+    }
 }
 
 /// Which chain variables a prompt uses.
@@ -532,8 +579,21 @@ fn effective_inputs(step: &CaptionSettings, number: u32) -> Vec<u32> {
 /// hints for step `i + 1`: warnings for setups that will not work as meant
 /// and a confirmation line when the step reads earlier outputs properly.
 pub fn check_chain(steps: &[CaptionSettings]) -> Vec<Vec<Hint>> {
-    let warn = |text: String| Hint { warn: true, text };
-    let note = |text: String| Hint { warn: false, text };
+    let warn = |text: String| Hint {
+        warn: true,
+        text,
+        fix: None,
+    };
+    let note = |text: String| Hint {
+        warn: false,
+        text,
+        fix: None,
+    };
+    let fixable = |text: String, fix: Fix| Hint {
+        warn: true,
+        text,
+        fix: Some(fix),
+    };
     let mut result = Vec::new();
     for (index, step) in steps.iter().enumerate() {
         let number = index as u32 + 1;
@@ -555,10 +615,17 @@ pub fn check_chain(steps: &[CaptionSettings]) -> Vec<Vec<Hint>> {
                 .iter()
                 .any(|n| steps.get(*n as usize - 1).is_some_and(is_tagger));
             if used.tags && !step.input_steps.is_empty() && !picked_tagger {
-                hints.push(warn(
+                let text =
                     "{tags} reads the caption file's tags: none of the picked steps is a tagger."
-                        .into(),
-                ));
+                        .to_string();
+                let taggers: Vec<u32> = (1..number)
+                    .filter(|n| steps.get(*n as usize - 1).is_some_and(is_tagger))
+                    .collect();
+                hints.push(if taggers.is_empty() {
+                    warn(text)
+                } else {
+                    fixable(text, Fix::PickTaggers(taggers))
+                });
             }
             if !step.input_steps.is_empty()
                 && !used.captions
@@ -566,8 +633,9 @@ pub fn check_chain(steps: &[CaptionSettings]) -> Vec<Vec<Hint>> {
                 && !used.previous
                 && used.steps.is_empty()
             {
-                hints.push(warn(
+                hints.push(fixable(
                     "Inputs are ticked but the prompt never uses {captions} or {tags}; choose a Prompt recipe.".into(),
+                    Fix::AddInputsBlock,
                 ));
             }
             for wanted in &used.steps {
@@ -613,8 +681,9 @@ pub fn check_chain(steps: &[CaptionSettings]) -> Vec<Vec<Hint>> {
                         || (other_use.previous && later_number == number + 1)
                 });
             if !read_later {
-                hints.push(warn(
+                hints.push(fixable(
                     "Output is kept out of the caption file and no later step reads it.".into(),
+                    Fix::WriteToFile,
                 ));
             }
         }
@@ -833,13 +902,31 @@ fn step_editor(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize, running: bo
         .into_iter()
         .nth(index)
         .unwrap_or_default();
+    let mut clicked: Option<Fix> = None;
     for hint in hints {
         let (mark, color) = if hint.warn {
             ("\u{26A0}", egui::Color32::from_rgb(230, 160, 40))
         } else {
             ("\u{2714}", egui::Color32::from_rgb(90, 190, 110))
         };
-        ui.label(egui::RichText::new(format!("{mark} {}", hint.text)).color(color));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(format!("{mark} {}", hint.text)).color(color));
+            if let Some(fix) = &hint.fix {
+                if ui
+                    .add_enabled(!running, egui::Button::new(fix.label()))
+                    .clicked()
+                {
+                    clicked = Some(fix.clone());
+                }
+            }
+        });
+    }
+    if let Some(fix) = clicked {
+        apply_fix(&mut app.chain.steps, index, &fix);
+        app.chain.console.push(format!(
+            "Step {number}: fixed - {}.",
+            fix.label().to_lowercase()
+        ));
     }
 }
 
@@ -1475,6 +1562,37 @@ mod tests {
         assert!(hints[2]
             .iter()
             .any(|h| h.warn && h.text.contains("never uses {captions}")));
+    }
+
+    #[test]
+    fn one_click_fixes_clear_their_warnings() {
+        let mut no_tagger = step("remote", "Use {tags}", "Insert after last tag");
+        no_tagger.input_steps = vec![2];
+        let mut unused = step("remote", "Describe it.", "Insert after last tag");
+        unused.input_steps = vec![1];
+        let mut steps = vec![
+            step("wd_tagger", "", "Do not add to tags"),
+            step("remote", "Describe.", "Do not add to tags"),
+            no_tagger,
+            unused,
+        ];
+        for round in 0..3 {
+            let mut applied = false;
+            for index in 0..steps.len() {
+                let fix = check_chain(&steps)[index]
+                    .iter()
+                    .find_map(|hint| hint.fix.clone());
+                if let Some(fix) = fix {
+                    apply_fix(&mut steps, index, &fix);
+                    applied = true;
+                }
+            }
+            assert!(applied || round > 0);
+        }
+        let leftover: Vec<String> = chain_warnings(&steps);
+        assert!(leftover.is_empty(), "{leftover:?}");
+        assert_eq!(steps[2].input_steps, vec![1, 2]);
+        assert!(steps[3].prompt.contains("{tags}"));
     }
 
     #[test]

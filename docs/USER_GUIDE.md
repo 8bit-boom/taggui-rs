@@ -548,6 +548,10 @@ no earlier step to read, `{tags}` with picks that include no tagger (so it
 reads the caption file), inputs ticked but a prompt that never uses
 `{captions}` or `{tags}`, a `{stepN}` that is not an earlier step, and a
 "Do not add" step that no later step reads.
+Warnings that can be repaired have a button beside them: **Add inputs to
+prompt** (appends the captions or tags block for the ticked inputs), **Pick the
+tagger** (ticks the earlier tagger steps) and **Write to caption file** (stops
+keeping a step's output out of the file).
 
 **Prompt template picker.** The editor has the same prompt template library as
 the Auto-Captioner (target model, purpose, captioning model). Choose them and
