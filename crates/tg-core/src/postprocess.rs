@@ -66,6 +66,8 @@ pub struct PostProcess {
     pub strip_markdown: bool,
     pub strip_preamble: bool,
     pub collapse_whitespace: bool,
+    /// Join the paragraphs of a multi-paragraph reply into one line.
+    pub join_paragraphs: bool,
     pub trigger_word: String,
     pub trigger_prepend: bool,
 }
@@ -76,6 +78,7 @@ impl PostProcess {
         !self.strip_markdown
             && !self.strip_preamble
             && !self.collapse_whitespace
+            && !self.join_paragraphs
             && self.trigger_word.trim().is_empty()
     }
 
@@ -92,6 +95,9 @@ impl PostProcess {
         }
         if self.collapse_whitespace {
             result = collapse_whitespace(&result);
+        }
+        if self.join_paragraphs {
+            result = join_paragraphs(&result);
         }
         self.add_trigger_word(result)
     }
@@ -216,6 +222,17 @@ fn collapse_whitespace(text: &str) -> String {
     lines.join("\n").trim().to_string()
 }
 
+/// Turn every line break into a single space: each line is trimmed, empty
+/// lines are dropped, and the rest are joined with one space. A reply made
+/// of several paragraphs becomes one line; a single line is unchanged.
+fn join_paragraphs(text: &str) -> String {
+    text.split('\n')
+        .map(str::trim)
+        .filter(|piece| !piece.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn squeeze_spaces(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut in_run = false;
@@ -301,6 +318,7 @@ mod tests {
             strip_markdown: true,
             strip_preamble: true,
             collapse_whitespace: true,
+            join_paragraphs: false,
             trigger_word: "ohwx".into(),
             trigger_prepend: true,
         };
@@ -322,6 +340,7 @@ mod tests {
             strip_markdown: true,
             strip_preamble: true,
             collapse_whitespace: true,
+            join_paragraphs: false,
             trigger_word: "ohwx".into(),
             trigger_prepend: false,
         };
@@ -337,6 +356,7 @@ mod tests {
             strip_markdown: true,
             strip_preamble: true,
             collapse_whitespace: true,
+            join_paragraphs: false,
             trigger_word: String::new(),
             trigger_prepend: true,
         };
@@ -373,6 +393,93 @@ mod tests {
         let post = trigger("sks", true);
         assert_eq!(post.apply(""), "");
         assert_eq!(post.apply("   "), "");
+    }
+
+    fn join() -> PostProcess {
+        only(|post| post.join_paragraphs = true)
+    }
+
+    #[test]
+    fn join_paragraphs_table() {
+        let cases: Vec<(PostProcess, &str, &str)> = vec![
+            (
+                join(),
+                "A red car.\n\nParked by a wall.",
+                "A red car. Parked by a wall.",
+            ),
+            (join(), "A.\r\n\r\nB.", "A. B."),
+            (join(), "\n\n  \n\t\n", ""),
+            (join(), "Just one line.", "Just one line."),
+            (join(), "  padded  \n  lines  ", "padded lines"),
+            (join(), "one\n\n\ntwo\nthree", "one two three"),
+            (
+                join(),
+                "Unicode 日本語。\n\ncafé 🐈",
+                "Unicode 日本語。 café 🐈",
+            ),
+            (
+                PostProcess {
+                    join_paragraphs: true,
+                    trigger_word: "ohwx".into(),
+                    trigger_prepend: true,
+                    ..PostProcess::default()
+                },
+                "A.\n\nB.",
+                "ohwx, A. B.",
+            ),
+            (
+                PostProcess {
+                    join_paragraphs: true,
+                    trigger_word: "ohwx".into(),
+                    trigger_prepend: false,
+                    ..PostProcess::default()
+                },
+                "A.\n\nB.",
+                "A. B., ohwx",
+            ),
+            (
+                PostProcess {
+                    join_paragraphs: true,
+                    trigger_word: "ohwx".into(),
+                    trigger_prepend: true,
+                    ..PostProcess::default()
+                },
+                "ohwx, A.\n\nB.",
+                "ohwx, A. B.",
+            ),
+        ];
+        for (post, input, expected) in cases {
+            assert_eq!(post.apply(input), expected, "input: {input:?}");
+        }
+    }
+
+    #[test]
+    fn join_paragraphs_is_not_a_noop_and_default_keeps_paragraphs() {
+        assert!(!join().is_noop());
+        assert!(PostProcess::default().is_noop());
+        let input = "A.\n\nB.";
+        assert_eq!(PostProcess::default().apply(input), input);
+    }
+
+    #[test]
+    fn join_paragraphs_is_idempotent() {
+        let post = PostProcess {
+            strip_markdown: true,
+            strip_preamble: true,
+            collapse_whitespace: true,
+            join_paragraphs: true,
+            trigger_word: "ohwx".into(),
+            trigger_prepend: true,
+        };
+        let inputs = [
+            "Here is the caption:\n**A** red\n\ncar.\r\n\r\nParked.",
+            "one\n\ntwo",
+            "\n\n",
+        ];
+        for input in inputs {
+            let once = post.apply(input);
+            assert_eq!(post.apply(&once), once, "input: {input:?}");
+        }
     }
 
     #[test]

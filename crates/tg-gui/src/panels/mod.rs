@@ -411,6 +411,13 @@ fn output_cleanup_section(ui: &mut egui::Ui, app: &mut TagGuiApp) {
                 ui.end_row();
                 hint_label(
                     ui,
+                    "Join paragraphs",
+                    "Detailed templates answer in several paragraphs. This saves them as a single line instead. Off by default so files stay identical to the Python TagGUI.",
+                );
+                ui.checkbox(&mut app.join_paragraphs, "Join paragraphs into one line");
+                ui.end_row();
+                hint_label(
+                    ui,
                     "Trigger word",
                     "A word every caption should start or end with, such as a LoRA trigger word. Added only if the caption does not already have it. Empty captions get no trigger word.",
                 );

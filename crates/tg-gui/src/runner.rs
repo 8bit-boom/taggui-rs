@@ -99,6 +99,7 @@ pub fn spawn_caption_run(
         strip_markdown: settings.strip_markdown,
         strip_preamble: settings.strip_preamble,
         collapse_whitespace: settings.collapse_whitespace,
+        join_paragraphs: settings.join_paragraphs,
         trigger_word: settings.trigger_word.clone(),
         trigger_prepend: settings.trigger_prepend,
     };

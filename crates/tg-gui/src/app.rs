@@ -222,6 +222,7 @@ pub struct TagGuiApp {
     pub strip_markdown: bool,
     pub strip_preamble: bool,
     pub collapse_whitespace: bool,
+    pub join_paragraphs: bool,
     pub trigger_word: String,
     pub trigger_prepend: bool,
     /// Skip refusal-like or too-short captions (`postprocess::validate_caption`).
@@ -256,6 +257,9 @@ pub struct TagGuiApp {
     /// Whether this run should log a finish alert (Python wires the
     /// QMessageBox only when the modal's checkbox was ticked).
     pub caption_show_alert: bool,
+    /// Set when a caption run with its finish alert on has ended. `update()`
+    /// consumes it and asks the OS for attention if the window is unfocused.
+    pub pending_attention_request: bool,
     pub log: VecDeque<String>,
     // Local GGUF settings.
     pub local_model_path: String,
@@ -412,6 +416,7 @@ impl TagGuiApp {
             strip_markdown: true,
             strip_preamble: true,
             collapse_whitespace: true,
+            join_paragraphs: false,
             trigger_word: String::new(),
             trigger_prepend: true,
             validate_captions: true,
@@ -430,6 +435,7 @@ impl TagGuiApp {
             caption_confirm_open: false,
             caption_confirm_show_alert: true,
             caption_show_alert: false,
+            pending_attention_request: false,
             log: VecDeque::new(),
             local_model_path: String::new(),
             local_mmproj_path: String::new(),
@@ -1359,6 +1365,13 @@ impl TagGuiApp {
 
 /// Whether global single-key shortcuts (arrows, Ctrl+Z/Y, Alt+digit) may
 /// fire. They must not fire while a text field is taking keyboard input.
+/// Whether to flash the taskbar / bounce the dock icon when a run finishes.
+/// `setting_on` is the run's finish-alert choice; a focused window needs no
+/// attention request because the user is already looking at it.
+pub fn should_request_attention(setting_on: bool, window_focused: bool) -> bool {
+    setting_on && !window_focused
+}
+
 pub fn shortcut_actions_allowed(wants_keyboard_input: bool) -> bool {
     !wants_keyboard_input
 }
@@ -1434,6 +1447,15 @@ impl eframe::App for TagGuiApp {
         }
         self.handle_shortcuts(ctx);
         self.poll_background(ctx);
+        let window_focused = ctx.input(|input| input.focused);
+        if should_request_attention(
+            std::mem::take(&mut self.pending_attention_request),
+            window_focused,
+        ) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
         if self.caption_running {
             // Keep repainting while a run is in flight.
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -1508,3 +1530,6 @@ mod thumbnail_tests;
 
 #[cfg(test)]
 mod selection_tests;
+
+#[cfg(test)]
+mod attention_tests;

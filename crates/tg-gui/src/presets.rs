@@ -427,6 +427,7 @@ pub fn capture_caption_settings(app: &crate::app::TagGuiApp) -> CaptionSettings 
         strip_markdown: app.strip_markdown,
         strip_preamble: app.strip_preamble,
         collapse_whitespace: app.collapse_whitespace,
+        join_paragraphs: app.join_paragraphs,
         trigger_word: app.trigger_word.clone(),
         trigger_prepend: app.trigger_prepend,
         validate_captions: app.validate_captions,
@@ -598,6 +599,7 @@ pub fn apply_caption_settings(app: &mut crate::app::TagGuiApp, saved: &CaptionSe
     app.strip_markdown = saved.strip_markdown;
     app.strip_preamble = saved.strip_preamble;
     app.collapse_whitespace = saved.collapse_whitespace;
+    app.join_paragraphs = saved.join_paragraphs;
     app.trigger_word = saved.trigger_word.clone();
     app.trigger_prepend = saved.trigger_prepend;
     app.validate_captions = saved.validate_captions;
@@ -693,11 +695,13 @@ mod model_memory_tests {
         app.strip_markdown = false;
         app.strip_preamble = false;
         app.collapse_whitespace = false;
+        app.join_paragraphs = true;
         app.trigger_word = "ohwx".into();
         app.trigger_prepend = false;
         app.validate_captions = false;
         let snapshot = capture_caption_settings(&app);
         assert!(!snapshot.strip_markdown);
+        assert!(snapshot.join_paragraphs);
         assert_eq!(snapshot.trigger_word, "ohwx");
         assert!(!snapshot.validate_captions);
         let mut fresh = TagGuiApp::new(Settings::default());
@@ -705,6 +709,7 @@ mod model_memory_tests {
         assert!(!fresh.strip_markdown);
         assert!(!fresh.strip_preamble);
         assert!(!fresh.collapse_whitespace);
+        assert!(fresh.join_paragraphs);
         assert_eq!(fresh.trigger_word, "ohwx");
         assert!(!fresh.trigger_prepend);
         assert!(!fresh.validate_captions);

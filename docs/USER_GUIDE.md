@@ -272,7 +272,10 @@ attention); those are skipped here.
 Press **Start**. A progress bar shows the count and an estimate; failures are
 listed in red with the file name and reason; **Stop Captioning** cancels. A run
 over many images asks for confirmation first. The whole run can be undone with
-**Ctrl+Z**.
+**Ctrl+Z**. When a run finishes with "Show alert when finished" ticked, the
+app logs "Captioning has finished." and, if the window is in the background,
+flashes its taskbar button (or bounces the dock icon on macOS) so you notice
+it is done.
 
 ### Remote API
 
@@ -506,9 +509,12 @@ it started when you close it.
   delete the original files afterwards. The sidecar caption moves with the
   image.
 * **Output cleanup** (Auto-Captioner): strips markdown, "Here is the
-  caption:" preambles and extra whitespace, can add a trigger word at the
-  start or end, and (on by default) skips captions that are empty or look like
-  refusals so they never overwrite a good caption.
+  caption:" preambles and extra whitespace, can join a multi-paragraph reply
+  into one line ("Join paragraphs into one line", off by default so files
+  stay identical to the Python TagGUI; detailed templates answer in several
+  paragraphs), can add a trigger word at the start or end, and (on by default)
+  skips captions that are empty or look like refusals so they never overwrite
+  a good caption.
 * **Failures list**: after a run, failed images appear under "N failed" with
   **Retry failed** and **Copy errors**; click a row to select that image.
 * **Back up captions before each run** (Settings, on by default): copies

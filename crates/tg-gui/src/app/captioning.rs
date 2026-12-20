@@ -233,6 +233,9 @@ impl TagGuiApp {
         };
         let canceled = self.caption_cancel.load(Ordering::Relaxed);
         if completed {
+            // Only the run's own finish-alert choice decides whether the OS
+            // is asked for attention; `update()` checks window focus.
+            self.pending_attention_request = self.caption_show_alert;
             self.log(format!(
                 "Finished captioning {} images in {elapsed:.1} s \
                 ({per_image:.1} s/image); {} failed",

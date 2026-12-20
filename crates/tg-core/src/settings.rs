@@ -147,6 +147,10 @@ pub struct CaptionSettings {
     pub strip_markdown: bool,
     pub strip_preamble: bool,
     pub collapse_whitespace: bool,
+    /// Opt-in: join multi-paragraph replies into one line. Off by default so
+    /// saved captions stay byte-identical to the Python TagGUI.
+    #[serde(default)]
+    pub join_paragraphs: bool,
     pub trigger_word: String,
     pub trigger_prepend: bool,
     /// Skip captions that look like a model refusal or are empty: they are
@@ -188,6 +192,7 @@ impl Default for CaptionSettings {
             strip_markdown: true,
             strip_preamble: true,
             collapse_whitespace: true,
+            join_paragraphs: false,
             trigger_word: String::new(),
             trigger_prepend: true,
             validate_captions: true,
@@ -364,6 +369,7 @@ mod tests {
         assert!(loaded.strip_markdown);
         assert!(loaded.strip_preamble);
         assert!(loaded.collapse_whitespace);
+        assert!(!loaded.join_paragraphs);
         assert!(loaded.trigger_word.is_empty());
         assert!(loaded.trigger_prepend);
         assert_eq!(
@@ -374,6 +380,18 @@ mod tests {
                 ..CaptionSettings::default()
             }
         );
+    }
+
+    #[test]
+    fn join_paragraphs_defaults_off_and_round_trips() {
+        let old = "backend = \"remote\"\ncollapse_whitespace = true\n";
+        let loaded: CaptionSettings = toml::from_str(old).unwrap();
+        assert!(!loaded.join_paragraphs);
+        let on: CaptionSettings = toml::from_str("join_paragraphs = true\n").unwrap();
+        assert!(on.join_paragraphs);
+        let text = toml::to_string(&on).unwrap();
+        let back: CaptionSettings = toml::from_str(&text).unwrap();
+        assert_eq!(back, on);
     }
 
     #[test]
