@@ -96,7 +96,7 @@ pub struct TagGuiApp {
     pub token_counter: Option<tg_core::filter::TokenCounter>,
     pub tag_list: crate::tag_list::TagListState,
     /// `(font_size, ui_scale_percent)` last applied to the egui context.
-    pub applied_appearance: Option<(u32, u32, String)>,
+    pub applied_appearance: Option<(u32, u32, String, bool)>,
     /// Filter text as typed; `filter_parsed` is the parsed result.
     pub filter_text: String,
     /// Set by Ctrl+F; the filter box takes focus on the next frame.

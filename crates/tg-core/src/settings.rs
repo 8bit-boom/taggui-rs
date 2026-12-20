@@ -65,6 +65,8 @@ pub struct Settings {
     pub backup_before_caption_run: bool,
     /// Colour theme: "system" (follow the OS), "dark" or "light".
     pub theme: String,
+    /// Stronger text and outline contrast for low-vision use.
+    pub high_contrast: bool,
     /// View menu state (which side panels are shown).
     pub show_presets: bool,
     pub show_tags: bool,
@@ -221,6 +223,7 @@ impl Default for Settings {
             reopen_last_folder: true,
             backup_before_caption_run: false,
             theme: "system".to_owned(),
+            high_contrast: false,
             show_presets: true,
             show_tags: true,
             show_captioner: true,
@@ -411,6 +414,7 @@ mod tests {
         assert_eq!(loaded.font_size, 20);
         assert_eq!(loaded.tag_separator, ",");
         assert!(loaded.show_alert_when_captioning_finished);
+        assert!(!loaded.high_contrast);
     }
 
     #[test]

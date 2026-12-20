@@ -11,6 +11,7 @@ pub fn apply_appearance(ctx: &egui::Context, app: &mut TagGuiApp) {
         app.settings.font_size,
         app.settings.ui_scale_percent,
         app.settings.theme.clone(),
+        app.settings.high_contrast,
     );
     if app.applied_appearance.as_ref() == Some(&key) {
         return;
@@ -25,8 +26,27 @@ pub fn apply_appearance(ctx: &egui::Context, app: &mut TagGuiApp) {
     // Python's default is 16 pt; egui's default body is 12.5 px.
     let body = app.settings.font_size.clamp(8, 48) as f32 * (12.5 / 16.0);
     // Both themes get the font sizes, so switching never resets them.
+    let high_contrast = app.settings.high_contrast;
     ctx.all_styles_mut(|style| {
         use egui::TextStyle::*;
+        // Start from the stock visuals so turning the option off fully undoes it.
+        style.visuals = if style.visuals.dark_mode {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        style.visuals.override_text_color = high_contrast.then(|| {
+            if style.visuals.dark_mode {
+                egui::Color32::WHITE
+            } else {
+                egui::Color32::BLACK
+            }
+        });
+        if high_contrast {
+            style.visuals.selection.stroke = egui::Stroke::new(2.0, style.visuals.text_color());
+            style.visuals.widgets.inactive.bg_stroke =
+                egui::Stroke::new(1.0, style.visuals.text_color());
+        }
         for (text_style, scale) in [
             (Small, 0.75),
             (Body, 1.0),
@@ -72,6 +92,13 @@ pub fn settings_window(ctx: &egui::Context, app: &mut TagGuiApp) {
                             ui.selectable_value(&mut settings.theme, "dark".to_owned(), "Dark");
                             ui.selectable_value(&mut settings.theme, "light".to_owned(), "Light");
                         });
+                    ui.end_row();
+                    ui.label("Accessibility");
+                    ui.checkbox(
+                        &mut settings.high_contrast,
+                        "High contrast text and outlines",
+                    )
+                    .on_hover_text("Pure black or white text and visible widget outlines.");
                     ui.end_row();
                     ui.label("Startup");
                     ui.checkbox(&mut settings.reopen_last_folder, "Reopen the last folder");

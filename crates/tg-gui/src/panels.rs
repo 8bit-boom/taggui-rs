@@ -164,10 +164,12 @@ fn draw_selection(ui: &egui::Ui, app: &TagGuiApp, index: usize, rect: egui::Rect
         } else {
             Color32::from_rgb(100, 160, 220)
         };
+        // Width differs too, so primary vs. secondary is not colour-only.
+        let width = if primary { 3.0_f32 } else { 1.5_f32 };
         ui.painter().rect_stroke(
             rect,
             2.0,
-            egui::Stroke::new(2.0_f32, color),
+            egui::Stroke::new(width, color),
             egui::StrokeKind::Inside,
         );
     }
