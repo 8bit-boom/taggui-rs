@@ -8,8 +8,9 @@ use tg_core::settings::Settings;
 use tg_core::sidecar;
 use tg_core::stats;
 use tg_core::tags::{
-    delete_tags_in_image, find_and_replace_in_caption_mut, rename_tags_in_image,
-    reverse_tags_keeping_first, sort_tags_keeping_first,
+    add_tag_to_tags, delete_tags_in_image, find_and_replace_in_caption_mut, normalize_tags,
+    remove_tag_from_tags, rename_tags_in_image, reverse_tags_keeping_first,
+    sort_tags_keeping_first, NormalizeOptions,
 };
 
 /// A parsed Danbooru tags CSV for autocomplete: `(tag, post_count)`,
@@ -156,6 +157,13 @@ pub struct ExtrasState {
     pub rename_old: String,
     pub rename_new: String,
     pub delete_tags: String,
+    /// Options for the "Normalize tags (visible images)" action. The
+    /// derived default enables trim/collapse/dedupe/remove-empty only.
+    pub normalize: NormalizeOptions,
+    /// Tag typed into the "Add / remove a tag (visible images)" row.
+    pub add_tag_text: String,
+    /// Whether "Add to all" inserts the tag at the start of the list.
+    pub add_tag_at_start: bool,
     pub saved_filter_name: String,
     pub autocomplete: Option<AutocompleteList>,
     pub autocomplete_loaded: bool,
@@ -279,6 +287,53 @@ pub fn extras_panel(
                                 }
                                 if ui.button("Reverse (keep first)").clicked() {
                                     reorder_visible(app, true);
+                                }
+                            });
+                            ui.strong("Normalize tags (visible images)");
+                            ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(&mut extras.normalize.trim, "Trim");
+                                ui.checkbox(&mut extras.normalize.lowercase, "Lowercase");
+                                ui.checkbox(
+                                    &mut extras.normalize.underscores_to_spaces,
+                                    "Underscores to spaces",
+                                );
+                                ui.checkbox(
+                                    &mut extras.normalize.collapse_spaces,
+                                    "Collapse spaces",
+                                );
+                                ui.checkbox(
+                                    &mut extras.normalize.remove_duplicates,
+                                    "Remove duplicates",
+                                );
+                                ui.checkbox(&mut extras.normalize.remove_empty, "Remove empty");
+                            });
+                            if ui.button("Normalize").clicked() {
+                                normalize_visible(app, &extras.normalize);
+                            }
+                            ui.strong("Add / remove a tag (visible images)");
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut extras.add_tag_text)
+                                        .desired_width(160.0),
+                                );
+                                ui.checkbox(&mut extras.add_tag_at_start, "At start");
+                            });
+                            ui.horizontal(|ui| {
+                                if ui.button("Add to all").clicked() {
+                                    add_remove_visible(
+                                        app,
+                                        &extras.add_tag_text,
+                                        extras.add_tag_at_start,
+                                        false,
+                                    );
+                                }
+                                if ui.button("Remove from all").clicked() {
+                                    add_remove_visible(
+                                        app,
+                                        &extras.add_tag_text,
+                                        extras.add_tag_at_start,
+                                        true,
+                                    );
                                 }
                             });
                         });
@@ -534,6 +589,60 @@ fn reorder_visible(app: &mut crate::app::TagGuiApp, descending: bool) {
     app.sync_tag_edit();
 }
 
+/// Normalise the tags of every visible image in one undo step. Only
+/// images whose tags actually change are written and marked.
+fn normalize_visible(app: &mut crate::app::TagGuiApp, options: &NormalizeOptions) {
+    app.push_undo();
+    let separator = app.settings.effective_tag_separator();
+    let visible: Vec<usize> = app.visible_indices.clone();
+    let mut changed = 0;
+    for index in visible {
+        let tags = app.images[index].tags.clone();
+        let normalized = normalize_tags(&tags, options);
+        if normalized != tags
+            && sidecar::write_tags(&app.images[index].path, &normalized, &separator).is_ok()
+        {
+            app.images[index].tags = normalized;
+            changed += 1;
+        }
+    }
+    app.log(format!("Normalized tags in {changed} images"));
+    app.apply_filter();
+    app.sync_tag_edit();
+}
+
+/// Add (or, with `remove`, remove) one whole tag on every visible image
+/// in one undo step. Only images whose tags actually change are written.
+fn add_remove_visible(app: &mut crate::app::TagGuiApp, tag: &str, at_start: bool, remove: bool) {
+    let tag = tag.trim();
+    if tag.is_empty() {
+        return;
+    }
+    app.push_undo();
+    let separator = app.settings.effective_tag_separator();
+    let visible: Vec<usize> = app.visible_indices.clone();
+    let mut changed = 0;
+    for index in visible {
+        let mut tags = app.images[index].tags.clone();
+        let modified = if remove {
+            remove_tag_from_tags(&mut tags, tag)
+        } else {
+            add_tag_to_tags(&mut tags, tag, at_start)
+        };
+        if modified && sidecar::write_tags(&app.images[index].path, &tags, &separator).is_ok() {
+            app.images[index].tags = tags;
+            changed += 1;
+        }
+    }
+    if remove {
+        app.log(format!("Removed tag from {changed} images"));
+    } else {
+        app.log(format!("Added tag to {changed} images"));
+    }
+    app.apply_filter();
+    app.sync_tag_edit();
+}
+
 /// Saved filters + presets UI, shown in the top bar.
 pub fn saved_filters_ui(
     ctx: &egui::Context,
@@ -741,5 +850,71 @@ mod tests {
         assert_eq!(picks, vec![0, 1]);
         assert!(suggest_from(&merged, "", 8).is_empty());
         assert_eq!(suggest_from(&merged, "O", 8), vec![3]);
+    }
+
+    /// Build an app whose images are real files in `dir`, one per entry of
+    /// `tags`, with the given tags already loaded. Returns the app.
+    fn app_with_tags(dir: &std::path::Path, tags: &[&[&str]]) -> crate::app::TagGuiApp {
+        let mut app = crate::app::TagGuiApp::new(Settings::default());
+        app.images = tags
+            .iter()
+            .enumerate()
+            .map(|(i, tags)| {
+                let path = dir.join(format!("{i}.png"));
+                std::fs::write(&path, b"dummy").unwrap();
+                let tags: Vec<String> = tags.iter().map(|tag| tag.to_string()).collect();
+                tg_core::image_entry::ImageEntry {
+                    path,
+                    dimensions: None,
+                    tags,
+                    file_size: None,
+                    has_caption_file: false,
+                    thumbnail: None,
+                }
+            })
+            .collect();
+        app.visible_indices = (0..tags.len()).collect();
+        app
+    }
+
+    #[test]
+    fn normalize_visible_is_one_undo_step_and_skips_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_with_tags(dir.path(), &[&[" Hat ", "hat", "a"], &["clean"], &[" x "]]);
+        // Image 2 is hidden by the filter and must not be touched.
+        app.visible_indices = vec![0, 1];
+        let options = NormalizeOptions::default();
+        normalize_visible(&mut app, &options);
+        assert_eq!(app.images[0].tags, vec!["Hat", "hat", "a"]);
+        assert_eq!(app.images[1].tags, vec!["clean"]);
+        assert_eq!(app.images[2].tags, vec![" x "]);
+        assert_eq!(app.undo_stack.len(), 1);
+        // The changed image was written to its sidecar.
+        let on_disk = tg_core::sidecar::read_tags(&app.images[0].path, ", ").unwrap();
+        assert_eq!(on_disk, vec!["Hat", "hat", "a"]);
+        app.undo();
+        assert_eq!(app.images[0].tags, vec![" Hat ", "hat", "a"]);
+    }
+
+    #[test]
+    fn add_and_remove_visible_only_touch_changed_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_with_tags(dir.path(), &[&["a"], &["a", "b"], &["c"]]);
+        app.visible_indices = vec![0, 1];
+        add_remove_visible(&mut app, "  z ", true, false);
+        assert_eq!(app.images[0].tags, vec!["z", "a"]);
+        assert_eq!(app.images[1].tags, vec!["z", "a", "b"]);
+        assert_eq!(app.images[2].tags, vec!["c"]);
+        assert_eq!(app.undo_stack.len(), 1);
+
+        add_remove_visible(&mut app, "a", false, true);
+        assert_eq!(app.images[0].tags, vec!["z"]);
+        assert_eq!(app.images[1].tags, vec!["z", "b"]);
+        assert_eq!(app.images[2].tags, vec!["c"]);
+        assert_eq!(app.undo_stack.len(), 2);
+
+        // Empty tag is ignored entirely: no undo step is pushed.
+        add_remove_visible(&mut app, "   ", false, false);
+        assert_eq!(app.undo_stack.len(), 2);
     }
 }

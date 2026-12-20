@@ -244,6 +244,102 @@ pub fn delete_tags_in_image(tags: &mut Vec<String>, old_tags: &[String], use_reg
     true
 }
 
+/// Options for `normalize_tags`. Defaults: everything on except
+/// `lowercase` and `underscores_to_spaces`, which change tag meaning for
+/// many datasets and so are opt-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NormalizeOptions {
+    pub trim: bool,
+    pub lowercase: bool,
+    pub underscores_to_spaces: bool,
+    pub collapse_spaces: bool,
+    pub remove_duplicates: bool,
+    pub remove_empty: bool,
+}
+
+impl Default for NormalizeOptions {
+    fn default() -> Self {
+        Self {
+            trim: true,
+            lowercase: false,
+            underscores_to_spaces: false,
+            collapse_spaces: true,
+            remove_duplicates: true,
+            remove_empty: true,
+        }
+    }
+}
+
+/// Normalise a tag list. Per tag: underscores to spaces, trim, collapse
+/// whitespace runs to one space, lowercase. Then empty tags are dropped
+/// (when `remove_empty`) and later duplicates are dropped (when
+/// `remove_duplicates`), keeping first-occurrence order. Pure and
+/// order-preserving; applying it twice gives the same result.
+pub fn normalize_tags(tags: &[String], options: &NormalizeOptions) -> Vec<String> {
+    let mut result: Vec<String> = Vec::with_capacity(tags.len());
+    for tag in tags {
+        let mut text = if options.underscores_to_spaces {
+            tag.replace('_', " ")
+        } else {
+            tag.clone()
+        };
+        if options.trim {
+            text = text.trim().to_owned();
+        }
+        if options.collapse_spaces {
+            let mut collapsed = String::with_capacity(text.len());
+            let mut previous_space = false;
+            for ch in text.chars() {
+                if ch.is_whitespace() {
+                    if !previous_space {
+                        collapsed.push(' ');
+                    }
+                    previous_space = true;
+                } else {
+                    collapsed.push(ch);
+                    previous_space = false;
+                }
+            }
+            text = collapsed;
+        }
+        if options.lowercase {
+            text = text.to_lowercase();
+        }
+        if options.remove_empty && text.trim().is_empty() {
+            continue;
+        }
+        if options.remove_duplicates && result.contains(&text) {
+            continue;
+        }
+        result.push(text);
+    }
+    result
+}
+
+/// Add a whole tag to an image's tag list. The tag is trimmed; an empty
+/// tag or one already present (exact match) is a no-op. Returns whether
+/// the list changed.
+pub fn add_tag_to_tags(tags: &mut Vec<String>, tag: &str, at_start: bool) -> bool {
+    let tag = tag.trim();
+    if tag.is_empty() || tags.iter().any(|existing| existing == tag) {
+        return false;
+    }
+    if at_start {
+        tags.insert(0, tag.to_owned());
+    } else {
+        tags.push(tag.to_owned());
+    }
+    true
+}
+
+/// Remove every exact occurrence of a tag. Returns whether the list
+/// changed.
+pub fn remove_tag_from_tags(tags: &mut Vec<String>, tag: &str) -> bool {
+    let before = tags.len();
+    tags.retain(|existing| existing != tag);
+    tags.len() != before
+}
+
 /// `re.fullmatch` equivalent: the pattern must match the entire string.
 trait FullMatch {
     fn is_match_full(&self, text: &str) -> bool;
@@ -471,5 +567,139 @@ mod tests {
             s(&["1girl", "mango", "apple", "zebra"])
         );
         assert_eq!(sort_tags_keeping_first(&[], false), Vec::<String>::new());
+    }
+    #[test]
+    fn normalize_default_on_clean_tags_is_noop() {
+        let tags = s(&["1girl", "blue eyes", "solo"]);
+        assert_eq!(normalize_tags(&tags, &NormalizeOptions::default()), tags);
+        assert_eq!(
+            normalize_tags(&[], &NormalizeOptions::default()),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn normalize_each_option_alone() {
+        let none = NormalizeOptions {
+            trim: false,
+            lowercase: false,
+            underscores_to_spaces: false,
+            collapse_spaces: false,
+            remove_duplicates: false,
+            remove_empty: false,
+        };
+        let run = |options: NormalizeOptions, input: &[&str]| normalize_tags(&s(input), &options);
+
+        let trim = NormalizeOptions { trim: true, ..none };
+        assert_eq!(run(trim, &["  hat  ", "\tx"]), s(&["hat", "x"]));
+
+        let lower = NormalizeOptions {
+            lowercase: true,
+            ..none
+        };
+        assert_eq!(run(lower, &["Blue Eyes"]), s(&["blue eyes"]));
+
+        let under = NormalizeOptions {
+            underscores_to_spaces: true,
+            ..none
+        };
+        assert_eq!(run(under, &["blue_eyes"]), s(&["blue eyes"]));
+
+        let collapse = NormalizeOptions {
+            collapse_spaces: true,
+            ..none
+        };
+        assert_eq!(run(collapse, &["a   b\t\tc"]), s(&["a b c"]));
+
+        let dedupe = NormalizeOptions {
+            remove_duplicates: true,
+            ..none
+        };
+        assert_eq!(run(dedupe, &["a", "b", "a", "c", "b"]), s(&["a", "b", "c"]));
+
+        let empty = NormalizeOptions {
+            remove_empty: true,
+            ..none
+        };
+        assert_eq!(run(empty, &["", "  ", "a"]), s(&["a"]));
+    }
+
+    #[test]
+    fn normalize_options_off_leave_tags_alone() {
+        let none = NormalizeOptions {
+            trim: false,
+            lowercase: false,
+            underscores_to_spaces: false,
+            collapse_spaces: false,
+            remove_duplicates: false,
+            remove_empty: false,
+        };
+        let tags = s(&[" A_b ", "", "", "A_b"]);
+        assert_eq!(normalize_tags(&tags, &none), tags);
+    }
+
+    #[test]
+    fn normalize_combination_and_order() {
+        let options = NormalizeOptions {
+            lowercase: true,
+            underscores_to_spaces: true,
+            ..NormalizeOptions::default()
+        };
+        let tags = s(&["Blue_Eyes", "  blue   eyes ", "", "1girl", "_", "1GIRL"]);
+        assert_eq!(normalize_tags(&tags, &options), s(&["blue eyes", "1girl"]));
+    }
+
+    #[test]
+    fn normalize_unicode() {
+        let options = NormalizeOptions {
+            lowercase: true,
+            ..NormalizeOptions::default()
+        };
+        // Unicode-aware lowercase, and non-ASCII whitespace collapses too.
+        let tags = s(&["ÉCOLE", "école", "東京\u{3000}\u{3000}駅"]);
+        assert_eq!(normalize_tags(&tags, &options), s(&["école", "東京 駅"]));
+    }
+
+    #[test]
+    fn normalize_is_idempotent() {
+        let options = NormalizeOptions {
+            lowercase: true,
+            underscores_to_spaces: true,
+            ..NormalizeOptions::default()
+        };
+        let tags = s(&[" Hat_Ribbon ", "hat ribbon", "", "Ünïcode  ÇASE", "x"]);
+        let once = normalize_tags(&tags, &options);
+        assert_eq!(normalize_tags(&once, &options), once);
+    }
+
+    #[test]
+    fn add_tag_start_end_and_noops() {
+        let mut tags = s(&["a", "b"]);
+        assert!(add_tag_to_tags(&mut tags, "  c ", false));
+        assert_eq!(tags, s(&["a", "b", "c"]));
+        assert!(add_tag_to_tags(&mut tags, "z", true));
+        assert_eq!(tags, s(&["z", "a", "b", "c"]));
+        // Already present (exact match) -> no-op.
+        assert!(!add_tag_to_tags(&mut tags, "a", true));
+        assert_eq!(tags, s(&["z", "a", "b", "c"]));
+        // Empty / whitespace-only -> no-op.
+        assert!(!add_tag_to_tags(&mut tags, "   ", false));
+        assert!(!add_tag_to_tags(&mut tags, "", true));
+        assert_eq!(tags, s(&["z", "a", "b", "c"]));
+        // Case differs -> not the same tag.
+        assert!(add_tag_to_tags(&mut tags, "A", false));
+        assert_eq!(tags.len(), 5);
+    }
+
+    #[test]
+    fn remove_tag_all_occurrences() {
+        let mut tags = s(&["a", "b", "a", "c"]);
+        assert!(remove_tag_from_tags(&mut tags, "a"));
+        assert_eq!(tags, s(&["b", "c"]));
+        assert!(!remove_tag_from_tags(&mut tags, "a"));
+        assert_eq!(tags, s(&["b", "c"]));
+        // Exact match only, not substring.
+        assert!(!remove_tag_from_tags(&mut tags, "b c"));
+        assert_eq!(tags, s(&["b", "c"]));
     }
 }
