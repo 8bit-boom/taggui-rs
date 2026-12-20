@@ -65,6 +65,13 @@ pub fn top_bar(ctx: &egui::Context, app: &mut TagGuiApp) {
                 crate::logging::open_log_dir();
             }
             if ui
+                .button("Health...")
+                .on_hover_text("Report possible dataset problems (missing captions, tag counts, small or odd-shaped images). Changes nothing.")
+                .clicked()
+            {
+                app.health_open = true;
+            }
+            if ui
                 .button("Compare Prompts...")
                 .on_hover_text("Caption the same images with two prompts and compare the results.")
                 .clicked()
@@ -1028,6 +1035,85 @@ fn run_controls(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             );
         }
     });
+}
+
+/// Dataset health window (report only): thresholds, a run button, a
+/// per-kind summary and a scrollable issue list. Clicking an issue selects
+/// its image.
+pub fn health_window(ctx: &egui::Context, app: &mut TagGuiApp) {
+    if !app.health_open {
+        return;
+    }
+    let mut is_open = app.health_open;
+    let mut clicked = None;
+    egui::Window::new("Dataset health")
+        .id(egui::Id::new("dataset_health"))
+        .default_width(560.0)
+        .open(&mut is_open)
+        .show(ctx, |ui| {
+            let options = &mut app.health_options;
+            egui::Grid::new("health_options")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    ui.label("Min side (px)");
+                    ui.add(egui::DragValue::new(&mut options.min_side).range(0..=100_000));
+                    ui.end_row();
+                    ui.label("Min tags");
+                    ui.add(egui::DragValue::new(&mut options.min_tags).range(0..=10_000));
+                    ui.end_row();
+                    ui.label("Max tags");
+                    ui.add(egui::DragValue::new(&mut options.max_tags).range(0..=100_000));
+                    ui.end_row();
+                    ui.label("Max caption chars");
+                    ui.add(
+                        egui::DragValue::new(&mut options.max_caption_chars).range(0..=1_000_000),
+                    );
+                    ui.end_row();
+                });
+            if ui
+                .button("Run check")
+                .on_hover_text("Check every loaded image. Nothing is modified.")
+                .clicked()
+            {
+                let separator = app.settings.effective_tag_separator();
+                app.health_issues =
+                    tg_core::health::check(&app.images, &app.health_options, &separator);
+            }
+            ui.separator();
+            if app.health_issues.is_empty() {
+                ui.label("No issues listed. Run check scans the loaded images.");
+            }
+            for (kind, count) in tg_core::health::summarize(&app.health_issues) {
+                ui.label(format!("{count} images: {}", kind.label()));
+            }
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height(300.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for issue in &app.health_issues {
+                        let name = app
+                            .images
+                            .get(issue.index)
+                            .and_then(|image| image.path.file_name())
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| String::from("?"));
+                        let text = format!("{name} - {} - {}", issue.kind.label(), issue.detail);
+                        if ui
+                            .selectable_label(app.selected == Some(issue.index), text)
+                            .clicked()
+                        {
+                            clicked = Some(issue.index);
+                        }
+                    }
+                });
+        });
+    app.health_open = is_open;
+    if let Some(index) = clicked {
+        if index < app.images.len() {
+            app.select(index);
+        }
+    }
 }
 
 /// "Caption N selected images?" confirmation, ported from Python's

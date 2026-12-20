@@ -221,6 +221,11 @@ pub struct TagGuiApp {
     pub profile_delete_confirm: bool,
     /// Compare Prompts dialog state.
     pub compare: crate::compare::CompareState,
+    /// Dataset health window (report only): open flag, thresholds and the
+    /// results of the last "Run check" (cleared when a folder is opened).
+    pub health_open: bool,
+    pub health_options: tg_core::health::HealthOptions,
+    pub health_issues: Vec<tg_core::health::Issue>,
     /// Convert Images dialog state.
     pub convert: crate::convert::ConvertState,
     /// Model Chains dialog state.
@@ -350,6 +355,9 @@ impl TagGuiApp {
             profile_delete_confirm: false,
             convert: crate::convert::ConvertState::default(),
             compare: crate::compare::CompareState::default(),
+            health_open: false,
+            health_options: Default::default(),
+            health_issues: Vec::new(),
             chain: crate::chains::ChainState::default(),
             ai_compare: crate::ai_compare::AiCompareState::default(),
             caption_confirm_runs_chain: false,
@@ -440,6 +448,8 @@ impl TagGuiApp {
                 self.images = images;
                 self.folder = Some(folder.clone());
                 self.thumbnails.clear();
+                // Health results hold indices into `images`: stale now.
+                self.health_issues.clear();
                 self.viewer_image = None;
                 self.selected = None;
                 self.multi_selected.clear();
@@ -488,6 +498,8 @@ impl TagGuiApp {
                 let count = images.len();
                 self.images = images;
                 self.thumbnails.clear();
+                // Health results hold indices into `images`: stale now.
+                self.health_issues.clear();
                 self.viewer_image = None;
                 self.selected = None;
                 self.multi_selected.clear();
@@ -1612,6 +1624,7 @@ impl eframe::App for TagGuiApp {
         super::convert::convert_window(ctx, self);
         super::convert::summary_window(ctx, self);
         super::compare::window(ctx, self);
+        super::panels::health_window(ctx, self);
         super::chains::window(ctx, self);
         super::ai_compare::window(ctx, self);
         super::settings_dialog::settings_window(ctx, self);

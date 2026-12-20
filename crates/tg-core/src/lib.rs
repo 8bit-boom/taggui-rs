@@ -5,6 +5,7 @@
 
 pub mod export;
 pub mod filter;
+pub mod health;
 pub mod image_entry;
 pub mod imageio;
 pub mod insertion;
