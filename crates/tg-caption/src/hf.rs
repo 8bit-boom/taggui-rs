@@ -2,11 +2,21 @@
 //! `/api/models/{repo}` JSON endpoint and the `resolve/main` URLs). No
 //! auth for public repos; a token can be supplied for gated ones.
 
-use std::fs::File;
-use std::io::{Read, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use reqwest::StatusCode;
 use serde::Deserialize;
+
+/// Minimum spacing between progress callbacks.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+/// Total timeout for the small JSON listing request.
+const API_TIMEOUT: Duration = Duration::from_secs(60);
+/// Connect timeout for file downloads. Downloads have no total timeout,
+/// since large model files legitimately take many minutes.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
 pub enum HfError {
@@ -49,28 +59,51 @@ struct Sibling {
     rfilename: String,
 }
 
-fn client(token: Option<&str>) -> reqwest::blocking::Client {
-    let mut builder = reqwest::blocking::Client::builder();
-    if let Some(token) = token {
-        if !token.trim().is_empty() {
-            builder = builder.default_headers({
-                let mut headers = reqwest::header::HeaderMap::new();
-                if let Ok(value) =
-                    reqwest::header::HeaderValue::from_str(&format!("Bearer {}", token.trim()))
-                {
-                    headers.insert(reqwest::header::AUTHORIZATION, value);
-                }
-                headers
-            });
-        }
+/// Builder with the `Authorization` header set when a non-empty token is given.
+fn with_auth(
+    builder: reqwest::blocking::ClientBuilder,
+    token: Option<&str>,
+) -> reqwest::blocking::ClientBuilder {
+    match token.map(str::trim).filter(|token| !token.is_empty()) {
+        Some(token) => builder.default_headers({
+            let mut headers = reqwest::header::HeaderMap::new();
+            if let Ok(value) = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")) {
+                headers.insert(reqwest::header::AUTHORIZATION, value);
+            }
+            headers
+        }),
+        None => builder,
     }
-    builder.build().unwrap_or_default()
+}
+
+/// Client for the API listing: a 60 s total timeout.
+fn api_client(token: Option<&str>) -> reqwest::blocking::Client {
+    with_auth(
+        reqwest::blocking::Client::builder().timeout(API_TIMEOUT),
+        token,
+    )
+    .build()
+    .unwrap_or_default()
+}
+
+/// Client for file downloads: no total timeout, only a connect timeout.
+/// reqwest 0.12's blocking builder has no `read_timeout`, so a stalled
+/// connection is not detected by the client itself.
+fn download_client(token: Option<&str>) -> reqwest::blocking::Client {
+    with_auth(
+        reqwest::blocking::Client::builder()
+            .timeout(None)
+            .connect_timeout(CONNECT_TIMEOUT),
+        token,
+    )
+    .build()
+    .unwrap_or_default()
 }
 
 /// List the files in a repository (the `siblings` of the model info).
 pub fn list_files(repo: &str, token: Option<&str>) -> Result<Vec<String>, HfError> {
     let url = format!("https://huggingface.co/api/models/{repo}");
-    let info: ModelInfo = client(token)
+    let info: ModelInfo = api_client(token)
         .get(&url)
         .send()
         .and_then(|response| response.error_for_status())
@@ -86,8 +119,59 @@ pub fn list_files(repo: &str, token: Option<&str>) -> Result<Vec<String>, HfErro
         .collect())
 }
 
+/// Offset to resume a partial download from: `Some(len)` when a non-empty
+/// `.part` file exists, otherwise `None` (start from zero).
+pub(crate) fn plan_resume(existing_part_len: Option<u64>) -> Option<u64> {
+    existing_part_len.filter(|len| *len > 0)
+}
+
+/// `Range` header value requesting everything from `offset` onwards.
+pub(crate) fn range_header(offset: u64) -> String {
+    format!("bytes={offset}-")
+}
+
+/// Check that the bytes written match the expected size.
+pub(crate) fn verify_size(written: u64, expected: u64) -> Result<(), String> {
+    if written == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "download incomplete: got {written} of {expected} bytes"
+        ))
+    }
+}
+
+/// Whether a progress callback should fire now: always for the first call
+/// and for completion, otherwise at most once per `PROGRESS_INTERVAL`.
+pub(crate) fn should_report(last: Option<Instant>, now: Instant, done: bool) -> bool {
+    if done {
+        return true;
+    }
+    match last {
+        None => true,
+        Some(last) => now.duration_since(last) >= PROGRESS_INTERVAL,
+    }
+}
+
+fn send_get(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    resume_from: Option<u64>,
+) -> reqwest::Result<reqwest::blocking::Response> {
+    let mut request = client.get(url);
+    if let Some(offset) = resume_from {
+        request = request.header(reqwest::header::RANGE, range_header(offset));
+    }
+    request.send()
+}
+
 /// Download one file to `destination_dir`, streaming with a progress
 /// callback `(bytes_done, bytes_total)`; returns the written path.
+///
+/// The data goes to `<dest>.part`. If that file already exists, the download
+/// resumes from its length. A failed or truncated download keeps the `.part`
+/// file so that trying again resumes it; it is renamed only once the size
+/// is verified.
 pub fn download_file(
     repo: &str,
     file: &str,
@@ -102,40 +186,90 @@ pub fn download_file(
     }
     tracing::info!(repo, file, "downloading model file");
     let url = format!("https://huggingface.co/{repo}/resolve/main/{file}");
-    let mut response = client(token)
-        .get(&url)
-        .send()
-        .and_then(|response| response.error_for_status())
-        .map_err(|source| {
-            tracing::warn!(repo, file, error = %source, "download request failed");
-            HfError::Download {
-                repo: repo.to_owned(),
-                file: file.to_owned(),
-                source: DownloadSource::Request(source),
-            }
-        })?;
-    let total = response.content_length().unwrap_or(0);
     let partial = PathBuf::from(format!("{}.part", destination.display()));
+    let download_error = |source: DownloadSource| HfError::Download {
+        repo: repo.to_owned(),
+        file: file.to_owned(),
+        source,
+    };
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent).map_err(|source| HfError::Write {
             file: file.to_owned(),
             source,
         })?;
     }
-    let mut file_handle = File::create(&partial).map_err(|source| HfError::Write {
-        file: file.to_owned(),
-        source,
+
+    let client = download_client(token);
+    let existing_len = std::fs::metadata(&partial).ok().map(|meta| meta.len());
+    let mut resume = plan_resume(existing_len);
+    let mut response = send_get(&client, &url, resume)
+        .map_err(|source| download_error(DownloadSource::Request(source)))?;
+    if response.status() == StatusCode::RANGE_NOT_SATISFIABLE && resume.is_some() {
+        // The stored partial file no longer fits the remote file: start over, once.
+        tracing::warn!(
+            repo,
+            file,
+            "server rejected resume range; restarting download"
+        );
+        let _ = std::fs::remove_file(&partial);
+        resume = None;
+        response = send_get(&client, &url, None)
+            .map_err(|source| download_error(DownloadSource::Request(source)))?;
+    }
+    let mut response = response.error_for_status().map_err(|source| {
+        tracing::warn!(repo, file, error = %source, "download request failed");
+        download_error(DownloadSource::Request(source))
     })?;
-    let mut downloaded: u64 = 0;
+
+    // 206 continues the partial file; anything else (200 ignoring Range) starts over.
+    let (mut file_handle, offset) = match (response.status(), resume) {
+        (StatusCode::PARTIAL_CONTENT, Some(offset)) => {
+            let handle = OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&partial)
+                .map_err(|source| HfError::Write {
+                    file: file.to_owned(),
+                    source,
+                })?;
+            (handle, offset)
+        }
+        _ => {
+            let handle = File::create(&partial).map_err(|source| HfError::Write {
+                file: file.to_owned(),
+                source,
+            })?;
+            (handle, 0)
+        }
+    };
+    if offset > 0 {
+        tracing::info!(repo, file, offset, "resuming partial download");
+    }
+
+    // Full size of the file, when the server says how big the body is.
+    let expected = response.content_length().map(|length| length + offset);
+    let total = expected.unwrap_or(0);
+    let mut downloaded = offset;
+    let mut last_report: Option<Instant> = None;
     let mut buffer = [0u8; 1 << 16];
     loop {
-        let read = response
-            .read(&mut buffer)
-            .map_err(|source| HfError::Download {
-                repo: repo.to_owned(),
-                file: file.to_owned(),
-                source: DownloadSource::Io(source),
-            })?;
+        let read = match response.read(&mut buffer) {
+            Ok(read) => read,
+            Err(source) => {
+                tracing::warn!(
+                    repo,
+                    file,
+                    bytes = downloaded,
+                    error = %source,
+                    "download interrupted; partial file kept"
+                );
+                let message = format!("{source} (partial download kept; trying again resumes it)");
+                return Err(download_error(DownloadSource::Io(io::Error::new(
+                    source.kind(),
+                    message,
+                ))));
+            }
+        };
         if read == 0 {
             break;
         }
@@ -146,9 +280,41 @@ pub fn download_file(
                 source,
             })?;
         downloaded += read as u64;
-        progress(downloaded, total);
+        let now = Instant::now();
+        let done = expected.is_some_and(|expected| downloaded >= expected);
+        if should_report(last_report, now, done) {
+            progress(downloaded, total);
+            last_report = Some(now);
+        }
     }
+    // Final callback at completion, regardless of throttling.
+    progress(downloaded, total);
     drop(file_handle);
+
+    match expected {
+        Some(expected) => {
+            if let Err(message) = verify_size(downloaded, expected) {
+                tracing::warn!(
+                    repo,
+                    file,
+                    bytes = downloaded,
+                    "{message}; partial file kept"
+                );
+                return Err(download_error(DownloadSource::Io(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    message,
+                ))));
+            }
+        }
+        None => {
+            tracing::warn!(
+                repo,
+                file,
+                "no Content-Length from server; size not verified"
+            );
+        }
+    }
+
     std::fs::rename(&partial, &destination).map_err(|source| HfError::Write {
         file: file.to_owned(),
         source,
@@ -159,6 +325,10 @@ pub fn download_file(
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{plan_resume, range_header, should_report, verify_size};
+
     #[test]
     fn repo_validation_catches_bad_ids() {
         // The error type is exercised through list_files only with
@@ -167,5 +337,46 @@ mod tests {
         let repo = "Qwen/Qwen3-VL-8B-Instruct-GGUF";
         let url = format!("https://huggingface.co/api/models/{repo}");
         assert!(url.ends_with("/api/models/Qwen/Qwen3-VL-8B-Instruct-GGUF"));
+    }
+
+    #[test]
+    fn plan_resume_starts_fresh_without_nonempty_partial() {
+        assert_eq!(plan_resume(None), None);
+        assert_eq!(plan_resume(Some(0)), None);
+        assert_eq!(plan_resume(Some(1234)), Some(1234));
+        assert_eq!(plan_resume(Some(1)), Some(1));
+    }
+
+    #[test]
+    fn range_header_format() {
+        assert_eq!(range_header(0), "bytes=0-");
+        assert_eq!(range_header(1234), "bytes=1234-");
+    }
+
+    #[test]
+    fn verify_size_requires_exact_match() {
+        assert!(verify_size(10, 10).is_ok());
+        assert_eq!(
+            verify_size(7, 10).unwrap_err(),
+            "download incomplete: got 7 of 10 bytes"
+        );
+        assert!(verify_size(11, 10).is_err());
+    }
+
+    #[test]
+    fn should_report_throttles_but_always_reports_first_and_done() {
+        let t0 = Instant::now();
+        assert!(should_report(None, t0, false));
+        assert!(!should_report(
+            Some(t0),
+            t0 + Duration::from_millis(99),
+            false
+        ));
+        assert!(should_report(
+            Some(t0),
+            t0 + Duration::from_millis(100),
+            false
+        ));
+        assert!(should_report(Some(t0), t0 + Duration::from_millis(1), true));
     }
 }
