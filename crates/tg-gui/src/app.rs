@@ -509,7 +509,7 @@ impl TagGuiApp {
             review_open: false,
             reviewed: HashSet::new(),
             flagged: HashSet::new(),
-            chain: crate::chains::ChainState::default(),
+            chain: crate::chains::ChainState::debug_sample_or_default(),
             ai_compare: crate::ai_compare::AiCompareState::default(),
             caption_confirm_runs_chain: false,
         };

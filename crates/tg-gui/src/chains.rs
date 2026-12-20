@@ -59,6 +59,48 @@ pub struct ChainState {
 }
 
 impl ChainState {
+    /// Screenshot aid: `TAGGUI_DEBUG_CHAIN=1` opens the editor with sample
+    /// steps (a tagger, two captioners and a merge step).
+    pub fn debug_sample_or_default() -> Self {
+        let mut state = Self::default();
+        if std::env::var_os("TAGGUI_DEBUG_CHAIN").is_none() {
+            return state;
+        }
+        let make = |backend: &str, model: &str, prompt: &str, position: &str| CaptionSettings {
+            backend: backend.to_string(),
+            api_model_name: model.to_string(),
+            prompt: prompt.to_string(),
+            caption_position: position.to_string(),
+            ..CaptionSettings::default()
+        };
+        let mut merge = make(
+            "remote",
+            "gemma",
+            tg_caption::prompt_templates::MERGE_PROMPT,
+            "Insert after last tag",
+        );
+        merge.input_steps = vec![1, 2];
+        merge.input_trust = vec![
+            InputTrust { step: 1, level: 0 },
+            InputTrust { step: 2, level: 2 },
+        ];
+        state.steps = vec![
+            make("wd_tagger", "", "", "Do not add to tags"),
+            make(
+                "remote",
+                "qwen3-vl",
+                "Describe the image.",
+                "Do not add to tags",
+            ),
+            merge,
+        ];
+        state.selected_step = Some(2);
+        state.open = true;
+        state
+    }
+}
+
+impl ChainState {
     fn finish_run(&mut self) {
         for handle in self.workers.drain(..) {
             let _ = handle.join();
@@ -704,7 +746,7 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                         });
                 });
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(!running, |ui| {
                     if ui.button("Add Current Settings as Step").clicked() {
                         let snapshot = crate::presets::capture_caption_settings(app);
