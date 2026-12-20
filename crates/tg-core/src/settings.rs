@@ -160,6 +160,11 @@ pub struct CaptionSettings {
     /// Skip captions that look like a model refusal or are empty: they are
     /// reported as failures and not saved (see `postprocess::validate_caption`).
     pub validate_captions: bool,
+    /// Model chains only: the 1-based numbers of the earlier steps whose
+    /// outputs this step reads (`{captions}`, `{inputs}`, `{tags}`). Empty
+    /// means every earlier step. Ignored outside a chain.
+    #[serde(default)]
+    pub input_steps: Vec<u32>,
 }
 
 impl Settings {
@@ -215,6 +220,7 @@ impl Default for CaptionSettings {
             trigger_word: String::new(),
             trigger_prepend: true,
             validate_captions: true,
+            input_steps: Vec::new(),
         }
     }
 }
@@ -412,6 +418,21 @@ mod tests {
         let text = toml::to_string(&on).unwrap();
         let back: CaptionSettings = toml::from_str(&text).unwrap();
         assert_eq!(back, on);
+    }
+
+    #[test]
+    fn old_caption_settings_load_with_no_input_steps() {
+        let old = "backend = \"wd_tagger\"\ncaption_position = \"Do not add to tags\"\n";
+        let loaded: CaptionSettings = toml::from_str(old).unwrap();
+        assert!(loaded.input_steps.is_empty());
+        assert_eq!(loaded.caption_position, "Do not add to tags");
+        // Chains saved before the picker existed round-trip with the new key
+        // and keep their steps' picks.
+        let picked: CaptionSettings = toml::from_str("input_steps = [1, 3]\n").unwrap();
+        assert_eq!(picked.input_steps, vec![1, 3]);
+        let text = toml::to_string(&picked).unwrap();
+        let back: CaptionSettings = toml::from_str(&text).unwrap();
+        assert_eq!(back.input_steps, vec![1, 3]);
     }
 
     #[test]

@@ -440,6 +440,8 @@ pub fn capture_caption_settings(app: &crate::app::TagGuiApp) -> CaptionSettings 
         trigger_word: app.trigger_word.clone(),
         trigger_prepend: app.trigger_prepend,
         validate_captions: app.validate_captions,
+        // The Auto-Captioner form has no step picks; chains set them per step.
+        input_steps: Vec::new(),
     }
 }
 

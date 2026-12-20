@@ -5,30 +5,38 @@
 //!
 //! Model chains add the outputs of earlier steps for the same image:
 //! `{step1}`, `{step2}`, ... (1-based), `{previous}` / `{last}` (the most
-//! recent step) and `{captions}` (every non-empty earlier output, labelled).
+//! recent step), and `{captions}` / `{inputs}` (the chosen outputs, labelled).
+//! Each step chooses which earlier outputs it reads (`selected`, 1-based step
+//! numbers; empty means all earlier steps). `{tags}` switches to the chosen
+//! WD tagger outputs when there are any.
 
 use std::path::Path;
 
-/// The caption one earlier model-chain step produced for an image.
+/// The output one earlier model-chain step produced for an image.
 /// `label` names the model; `text` is empty when that step produced nothing
-/// for the image (it failed, or it was not reached).
+/// for the image (it failed, or it was not reached). `is_tags` marks a WD
+/// tagger output (a tag list, not prose).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepOutput {
     pub label: String,
     pub text: String,
+    pub is_tags: bool,
 }
 
 pub fn replace_template_variables(text: &str, tags: &[String], image_path: &Path) -> String {
-    replace_template_variables_with_steps(text, tags, image_path, &[])
+    replace_template_variables_with_steps(text, tags, image_path, &[], &[])
 }
 
 /// Like [`replace_template_variables`], also expanding the earlier chain
-/// step outputs for this image (`steps[0]` is step 1).
+/// step outputs for this image (`steps[0]` is step 1). `selected` lists the
+/// 1-based step numbers whose outputs this step reads; empty means all of
+/// the earlier steps. A selected step that is not earlier is ignored.
 pub fn replace_template_variables_with_steps(
     text: &str,
     tags: &[String],
     image_path: &Path,
     steps: &[StepOutput],
+    selected: &[u32],
 ) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
@@ -48,7 +56,13 @@ pub fn replace_template_variables_with_steps(
             }
             if j < chars.len() && chars[j] == '}' && j > i + 1 && chars[j - 1] != '\\' {
                 let name: String = chars[i + 1..j].iter().collect();
-                if let Some(value) = variable(&name.to_lowercase(), tags, image_path, steps) {
+                let context = Context {
+                    tags,
+                    path: image_path,
+                    steps,
+                    selected,
+                };
+                if let Some(value) = variable(&name.to_lowercase(), &context) {
                     out.push_str(&value);
                     i = j + 1;
                     continue;
@@ -61,9 +75,58 @@ pub fn replace_template_variables_with_steps(
     out
 }
 
-fn variable(name: &str, tags: &[String], path: &Path, steps: &[StepOutput]) -> Option<String> {
+#[derive(Clone, Copy)]
+struct Context<'a> {
+    tags: &'a [String],
+    path: &'a Path,
+    steps: &'a [StepOutput],
+    selected: &'a [u32],
+}
+
+/// The earlier steps this step reads, as `(1-based step number, output)`,
+/// in step order. Empty texts are kept here; callers skip them as needed.
+fn chosen_steps<'a>(steps: &'a [StepOutput], selected: &[u32]) -> Vec<(usize, &'a StepOutput)> {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| (index + 1, step))
+        .filter(|(number, _)| selected.is_empty() || selected.contains(&(*number as u32)))
+        .collect()
+}
+
+/// One chosen output as `Caption 2 (Qwen): text` or `Tags 1 (WD tagger): ...`.
+fn labelled(number: usize, step: &StepOutput) -> String {
+    let kind = if step.is_tags { "Tags" } else { "Caption" };
+    format!("{kind} {number} ({}): {}", step.label, step.text)
+}
+
+fn variable(name: &str, context: &Context<'_>) -> Option<String> {
+    let Context {
+        tags,
+        path,
+        steps,
+        selected,
+    } = *context;
     match name {
-        "tags" => Some(tags.join(", ")),
+        "tags" => {
+            // WD tagger outputs the step EXPLICITLY picked replace the sidecar
+            // tags; with no picks `{tags}` keeps reading the sidecar, as it
+            // always has.
+            let tag_outputs: Vec<&str> = if selected.is_empty() {
+                Vec::new()
+            } else {
+                chosen_steps(steps, selected)
+                    .into_iter()
+                    .filter(|(_, step)| step.is_tags && !step.text.is_empty())
+                    .map(|(_, step)| step.text.as_str())
+                    .collect()
+            };
+            if tag_outputs.is_empty() {
+                Some(tags.join(", "))
+            } else {
+                Some(tag_outputs.join(", "))
+            }
+        }
         "name" => Some(
             path.file_stem()
                 .unwrap_or_default()
@@ -83,14 +146,11 @@ fn variable(name: &str, tags: &[String], path: &Path, steps: &[StepOutput]) -> O
                 .map(|step| step.text.clone())
                 .unwrap_or_default(),
         ),
-        "captions" => Some(
-            steps
-                .iter()
-                .enumerate()
+        "captions" | "inputs" => Some(
+            chosen_steps(steps, selected)
+                .into_iter()
                 .filter(|(_, step)| !step.text.is_empty())
-                .map(|(index, step)| {
-                    format!("Caption {} ({}): {}", index + 1, step.label, step.text)
-                })
+                .map(|(number, step)| labelled(number, step))
                 .collect::<Vec<String>>()
                 .join("\n\n"),
         ),
@@ -123,6 +183,7 @@ mod tests {
         StepOutput {
             label: label.to_string(),
             text: text.to_string(),
+            is_tags: false,
         }
     }
 
@@ -152,7 +213,8 @@ mod tests {
             step("Qwen", "A girl smiles."),
             step("JoyCaption", "A smiling girl in a park."),
         ];
-        let expand = |text: &str| replace_template_variables_with_steps(text, &[], path, &steps);
+        let expand =
+            |text: &str| replace_template_variables_with_steps(text, &[], path, &steps, &[]);
         assert_eq!(expand("{step1}"), "1girl, smile");
         assert_eq!(expand("{STEP2}"), "A girl smiles.");
         assert_eq!(expand("{step3}"), "A smiling girl in a park.");
@@ -170,7 +232,8 @@ mod tests {
     fn out_of_range_step_variables_are_empty() {
         let path = Path::new("/data/img.png");
         let steps = [step("A", "one")];
-        let expand = |text: &str| replace_template_variables_with_steps(text, &[], path, &steps);
+        let expand =
+            |text: &str| replace_template_variables_with_steps(text, &[], path, &steps, &[]);
         assert_eq!(expand("[{step0}]"), "[]");
         assert_eq!(expand("[{step2}]"), "[]");
         assert_eq!(expand("[{step99}]"), "[]");
@@ -181,7 +244,8 @@ mod tests {
     fn bare_step_stays_literal() {
         let path = Path::new("/data/img.png");
         let steps = [step("A", "one")];
-        let expand = |text: &str| replace_template_variables_with_steps(text, &[], path, &steps);
+        let expand =
+            |text: &str| replace_template_variables_with_steps(text, &[], path, &steps, &[]);
         assert_eq!(expand("{step}"), "{step}");
         assert_eq!(expand("{stepx}"), "{stepx}");
         assert_eq!(expand("{steps1}"), "{steps1}");
@@ -191,11 +255,17 @@ mod tests {
     fn previous_and_captions_are_empty_without_steps() {
         let path = Path::new("/data/img.png");
         assert_eq!(
-            replace_template_variables_with_steps("<{previous}|{last}|{captions}>", &[], path, &[]),
+            replace_template_variables_with_steps(
+                "<{previous}|{last}|{captions}>",
+                &[],
+                path,
+                &[],
+                &[]
+            ),
             "<||>"
         );
         assert_eq!(
-            replace_template_variables_with_steps("{step1}", &[], path, &[]),
+            replace_template_variables_with_steps("{step1}", &[], path, &[], &[]),
             ""
         );
     }
@@ -204,7 +274,8 @@ mod tests {
     fn empty_step_texts_are_skipped_in_captions_but_keep_numbering() {
         let path = Path::new("/data/img.png");
         let steps = [step("WD", ""), step("Qwen", "A cat."), step("Joy", "")];
-        let expand = |text: &str| replace_template_variables_with_steps(text, &[], path, &steps);
+        let expand =
+            |text: &str| replace_template_variables_with_steps(text, &[], path, &steps, &[]);
         assert_eq!(expand("{captions}"), "Caption 2 (Qwen): A cat.");
         assert_eq!(expand("{step1}"), "");
         assert_eq!(expand("{step2}"), "A cat.");
@@ -217,11 +288,11 @@ mod tests {
         let path = Path::new("/data/img.png");
         let steps = [step("Qwen", "Line one.\nLine two.")];
         assert_eq!(
-            replace_template_variables_with_steps("{step1}", &[], path, &steps),
+            replace_template_variables_with_steps("{step1}", &[], path, &steps, &[]),
             "Line one.\nLine two."
         );
         assert_eq!(
-            replace_template_variables_with_steps("{captions}", &[], path, &steps),
+            replace_template_variables_with_steps("{captions}", &[], path, &steps, &[]),
             "Caption 1 (Qwen): Line one.\nLine two."
         );
     }
@@ -235,7 +306,8 @@ mod tests {
                 r"literal \{step1\} and {step1}",
                 &[],
                 path,
-                &steps
+                &steps,
+                &[]
             ),
             "literal {step1} and one"
         );
@@ -246,8 +318,130 @@ mod tests {
         let path = Path::new("/data/img.png");
         let steps = [step("A", "{tags}")];
         assert_eq!(
-            replace_template_variables_with_steps("{step1}", &["x".to_string()], path, &steps),
+            replace_template_variables_with_steps("{step1}", &["x".to_string()], path, &steps, &[]),
             "{tags}"
+        );
+    }
+
+    fn tag_step(label: &str, text: &str) -> StepOutput {
+        StepOutput {
+            label: label.to_string(),
+            text: text.to_string(),
+            is_tags: true,
+        }
+    }
+
+    #[test]
+    fn selected_steps_feed_captions_and_inputs() {
+        let path = Path::new("/data/img.png");
+        let steps = [step("A", "one"), step("B", "two"), step("C", "three")];
+        let expand = |text: &str, selected: &[u32]| {
+            replace_template_variables_with_steps(text, &[], path, &steps, selected)
+        };
+        // A subset: only steps 1 and 3 are read, numbering stays absolute.
+        assert_eq!(
+            expand("{captions}", &[1, 3]),
+            "Caption 1 (A): one\n\nCaption 3 (C): three"
+        );
+        assert_eq!(expand("{inputs}", &[2]), "Caption 2 (B): two");
+        // The {inputs} alias matches {captions} exactly.
+        assert_eq!(expand("{inputs}", &[1, 3]), expand("{captions}", &[1, 3]));
+        // Empty selection = all earlier steps.
+        assert_eq!(expand("{captions}", &[]), expand("{captions}", &[1, 2, 3]));
+        // Step-number and previous variables ignore the selection.
+        assert_eq!(expand("{step2}|{previous}", &[1]), "two|three");
+    }
+
+    #[test]
+    fn selected_step_that_is_not_earlier_is_ignored() {
+        let path = Path::new("/data/img.png");
+        // Only two earlier steps exist for the current (third) step.
+        let steps = [step("A", "one"), step("B", "two")];
+        let expand = |text: &str, selected: &[u32]| {
+            replace_template_variables_with_steps(text, &[], path, &steps, selected)
+        };
+        assert_eq!(expand("{captions}", &[2, 5]), "Caption 2 (B): two");
+        assert_eq!(expand("{captions}", &[5]), "");
+        assert_eq!(expand("{captions}", &[0]), "");
+    }
+
+    #[test]
+    fn empty_chosen_outputs_are_skipped() {
+        let path = Path::new("/data/img.png");
+        let steps = [step("A", ""), step("B", "two")];
+        let expand = |text: &str, selected: &[u32]| {
+            replace_template_variables_with_steps(text, &[], path, &steps, selected)
+        };
+        assert_eq!(expand("{captions}", &[1]), "");
+        assert_eq!(expand("{inputs}", &[1, 2]), "Caption 2 (B): two");
+    }
+
+    #[test]
+    fn chosen_tag_output_replaces_sidecar_tags() {
+        let path = Path::new("/data/img.png");
+        let sidecar = ["sidecar".to_string()];
+        let steps = [
+            tag_step("WD tagger", "1girl, smile"),
+            step("Qwen", "A girl."),
+            tag_step("WD tagger", "outdoors"),
+        ];
+        let expand = |text: &str, selected: &[u32]| {
+            replace_template_variables_with_steps(text, &sidecar, path, &steps, selected)
+        };
+        // Choosing the tag step: its tags, not the sidecar.
+        assert_eq!(expand("{tags}", &[1]), "1girl, smile");
+        // Several chosen tag outputs are joined with ", ".
+        assert_eq!(expand("{tags}", &[1, 3]), "1girl, smile, outdoors");
+        // No picks: the sidecar tags, exactly as before this feature.
+        assert_eq!(expand("{tags}", &[]), "sidecar");
+        // Only prose chosen: the sidecar tags are used.
+        assert_eq!(expand("{tags}", &[2]), "sidecar");
+        // A chosen tag output that is empty falls back to the sidecar.
+        let empty_tags = [tag_step("WD tagger", "")];
+        assert_eq!(
+            replace_template_variables_with_steps("{tags}", &sidecar, path, &empty_tags, &[1]),
+            "sidecar"
+        );
+    }
+
+    #[test]
+    fn mixed_tags_and_captions_are_labelled_by_kind() {
+        let path = Path::new("/data/img.png");
+        let steps = [
+            tag_step("WD tagger", "1girl, smile"),
+            step("Qwen", "A girl smiles."),
+            step("JoyCaption", "A smiling girl in a park."),
+        ];
+        assert_eq!(
+            replace_template_variables_with_steps("{inputs}", &[], path, &steps, &[]),
+            "Tags 1 (WD tagger): 1girl, smile\n\n\
+             Caption 2 (Qwen): A girl smiles.\n\n\
+             Caption 3 (JoyCaption): A smiling girl in a park."
+        );
+        assert_eq!(
+            replace_template_variables_with_steps("{captions}", &[], path, &steps, &[1, 2]),
+            "Tags 1 (WD tagger): 1girl, smile\n\nCaption 2 (Qwen): A girl smiles."
+        );
+    }
+
+    #[test]
+    fn old_behaviour_is_unchanged_without_selection_or_tags() {
+        let path = Path::new("/data/set1/img01.png");
+        let tags = ["a".to_string(), "b".to_string()];
+        let steps = [step("A", "one"), step("B", "two")];
+        // The 3-argument wrapper still expands sidecar tags and no steps.
+        assert_eq!(
+            replace_template_variables("{tags}|{step1}", &tags, path),
+            "a, b|"
+        );
+        // Captions with no tag outputs read exactly as before.
+        assert_eq!(
+            replace_template_variables_with_steps("{captions}", &tags, path, &steps, &[]),
+            "Caption 1 (A): one\n\nCaption 2 (B): two"
+        );
+        assert_eq!(
+            replace_template_variables_with_steps("{tags}", &tags, path, &steps, &[]),
+            "a, b"
         );
     }
 }

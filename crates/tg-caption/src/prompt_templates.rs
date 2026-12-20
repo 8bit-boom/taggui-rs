@@ -18,6 +18,10 @@ pub const MERGE_PROMPT: &str = "You are given an image and several captions of i
 /// Model-chain prompt that turns WD tagger output (`{tags}`) into prose.
 pub const TAGS_TO_PROSE_PROMPT: &str = "These tags were produced by an image tagger: {tags}\n\nLook at the image and write a detailed natural-language description of it that includes everything the tags say that is actually visible. Do not just list the tags. Respond with only the description.";
 
+/// Model-chain prompt that describes the image with the WD tagger's tags
+/// (`{tags}`) as hints only, for a step that does not depend on them.
+pub const HINTS_PROMPT: &str = "Describe this image in detail. These tags from an image tagger may help, but only use them if they match what you see: {tags}. Respond with only the description.";
+
 /// `PROMPT_TEMPLATE_PURPOSES`
 pub const PURPOSES: [&str; 17] = [
     "General",

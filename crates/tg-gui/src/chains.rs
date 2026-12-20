@@ -88,11 +88,22 @@ pub fn describe_step(step: &CaptionSettings, number: usize) -> String {
     if prompt.chars().count() > 60 {
         prompt = format!("{}...", prompt.chars().take(60).collect::<String>());
     }
-    let mut description = format!("{number}. {model} ({})", step.caption_position);
+    let uses = if step.input_steps.is_empty() {
+        String::new()
+    } else {
+        let numbers: Vec<String> = step.input_steps.iter().map(u32::to_string).collect();
+        format!(" [uses {}]", numbers.join(","))
+    };
+    let mut description = format!("{number}. {model} ({}){uses}", step.caption_position);
     if !prompt.is_empty() {
         description.push_str(&format!(" - \"{prompt}\""));
     }
     description
+}
+
+/// Whether a step runs the WD tagger, whose output is a tag list.
+pub fn is_tagger(step: &CaptionSettings) -> bool {
+    step.backend == "wd_tagger"
 }
 
 /// Short name of the model a step runs (no position or prompt). It labels
@@ -123,23 +134,27 @@ pub fn pad_to_step(outputs: &mut Vec<StepOutput>, step_index: usize) {
         outputs.resize_with(step_index, || StepOutput {
             label: String::new(),
             text: String::new(),
+            is_tags: false,
         });
     }
 }
 
 /// Record the caption step `step_index` (0-based) produced for an image.
+/// `is_tags` marks a WD tagger output (see [`is_tagger`]).
 pub fn record_step_output(
     map: &mut HashMap<PathBuf, Vec<StepOutput>>,
     path: &Path,
     step_index: usize,
     label: &str,
     text: &str,
+    is_tags: bool,
 ) {
     let outputs = map.entry(path.to_path_buf()).or_default();
     pad_to_step(outputs, step_index);
     let entry = StepOutput {
         label: label.to_string(),
         text: text.to_string(),
+        is_tags,
     };
     if outputs.len() == step_index {
         outputs.push(entry);
@@ -207,6 +222,15 @@ pub fn begin_run(app: &mut TagGuiApp) {
         .into_iter()
         .map(|index| (index, app.images[index].path.clone()))
         .collect();
+    let warnings: Vec<String> = invalid_inputs(&app.chain.steps)
+        .into_iter()
+        .map(|(number, picked)| {
+            format!("Step {number} uses outputs of step {picked}, which has not run yet - ignored.")
+        })
+        .collect();
+    for warning in &warnings {
+        app.log(warning.clone());
+    }
     if app.settings.backup_before_caption_run {
         let target_indices: Vec<usize> = targets.iter().map(|(index, _)| *index).collect();
         app.backup_captions_before_run(&target_indices);
@@ -216,6 +240,7 @@ pub fn begin_run(app: &mut TagGuiApp) {
     state.step_index = 0;
     state.step_outputs.clear();
     state.console.clear();
+    state.console.extend(warnings);
     state.cancel = Arc::new(AtomicBool::new(false));
     state.running = true;
     start_step(app);
@@ -325,6 +350,7 @@ fn poll(app: &mut TagGuiApp) {
                             app.chain.step_index,
                             &step_label(step),
                             &caption,
+                            is_tagger(step),
                         );
                     }
                     // Each step applies its own caption position (e.g. step 1
@@ -369,6 +395,150 @@ fn poll(app: &mut TagGuiApp) {
             start_step(app);
         }
     }
+}
+
+/// Prompt recipes offered by the Selected step editor: name and prompt text.
+const RECIPES: [(&str, &str); 3] = [
+    (
+        "Merge selected captions",
+        tg_caption::prompt_templates::MERGE_PROMPT,
+    ),
+    (
+        "Tags to natural language",
+        tg_caption::prompt_templates::TAGS_TO_PROSE_PROMPT,
+    ),
+    (
+        "Describe with tags as hints",
+        tg_caption::prompt_templates::HINTS_PROMPT,
+    ),
+];
+
+/// Tick or untick one earlier step as an input. The list stays sorted and
+/// without repeats.
+pub fn toggle_input(inputs: &mut Vec<u32>, number: u32, on: bool) {
+    if on {
+        inputs.push(number);
+    } else {
+        inputs.retain(|picked| *picked != number);
+    }
+    inputs.sort_unstable();
+    inputs.dedup();
+}
+
+/// Picks that name a step which is not earlier than the step using them, as
+/// `(step number, picked number)`, both 1-based. The chain ignores them.
+pub fn invalid_inputs(steps: &[CaptionSettings]) -> Vec<(usize, u32)> {
+    steps
+        .iter()
+        .enumerate()
+        .flat_map(|(index, step)| {
+            let number = index + 1;
+            step.input_steps
+                .iter()
+                .filter(move |picked| **picked as usize >= number)
+                .map(move |picked| (number, *picked))
+        })
+        .collect()
+}
+
+/// Renumber every step's picks after a reorder or removal, so each pick
+/// keeps pointing at the same step. `map` gives the new number for an old
+/// one, or `None` when that step is gone.
+fn remap_inputs(steps: &mut [CaptionSettings], map: impl Fn(u32) -> Option<u32>) {
+    for step in steps {
+        let mut mapped: Vec<u32> = step.input_steps.iter().filter_map(|n| map(*n)).collect();
+        mapped.sort_unstable();
+        mapped.dedup();
+        step.input_steps = mapped;
+    }
+}
+
+/// After the steps at `second - 1` and `second` (0-based) swap, the picks
+/// that named the two of them swap too.
+fn swap_numbers_in_inputs(steps: &mut [CaptionSettings], second: usize) {
+    let first = second as u32;
+    let later = first + 1;
+    remap_inputs(steps, |number| {
+        Some(if number == first {
+            later
+        } else if number == later {
+            first
+        } else {
+            number
+        })
+    });
+}
+
+/// The Selected step editor (`index` is valid): which earlier outputs the
+/// step reads, whether its own output stays out of the caption file, and a
+/// prompt recipe to fill the step's prompt with.
+fn step_editor(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize, running: bool) {
+    let number = index + 1;
+    ui.strong(format!("Step {number} inputs"));
+    ui.add_enabled_ui(!running, |ui| {
+        // Labels first: the checkboxes below borrow the step list mutably.
+        let earlier: Vec<String> = app.chain.steps[..index]
+            .iter()
+            .enumerate()
+            .map(|(earlier_index, step)| {
+                let tags = if is_tagger(step) { " (tags)" } else { "" };
+                format!("{}. {}{tags}", earlier_index + 1, step_label(step))
+            })
+            .collect();
+        if earlier.is_empty() {
+            ui.weak("The first step has no earlier outputs to read.");
+        }
+        for (earlier_index, label) in earlier.iter().enumerate() {
+            let input = earlier_index as u32 + 1;
+            let mut ticked = app.chain.steps[index].input_steps.contains(&input);
+            if ui.checkbox(&mut ticked, label.as_str()).changed() {
+                toggle_input(&mut app.chain.steps[index].input_steps, input, ticked);
+            }
+        }
+        if !earlier.is_empty() {
+            ui.weak("None ticked = all earlier steps");
+        }
+        let mut out_of_file =
+            CaptionPosition::from_str_opt(&app.chain.steps[index].caption_position)
+                == Some(CaptionPosition::DoNotAdd);
+        if ui
+            .checkbox(
+                &mut out_of_file,
+                "Keep this step's output out of the caption file (Do not add)",
+            )
+            .changed()
+        {
+            let position = if out_of_file {
+                CaptionPosition::DoNotAdd
+            } else {
+                CaptionPosition::AfterLastTag
+            };
+            app.chain.steps[index].caption_position = position.as_str().to_string();
+        }
+        ui.horizontal(|ui| {
+            ui.label("Prompt recipe:");
+            // 0 = nothing picked; a pick applies once and then resets.
+            let pick_id = ui.id().with("recipe_pick");
+            let mut pick: usize = ui.data(|data| data.get_temp(pick_id)).unwrap_or(0);
+            egui::ComboBox::from_id_salt("chain_recipe")
+                .selected_text("Choose...")
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut pick, 0, "Choose...");
+                    for (recipe_index, (name, _)) in RECIPES.iter().enumerate() {
+                        ui.selectable_value(&mut pick, recipe_index + 1, *name);
+                    }
+                });
+            if pick > 0 {
+                let (name, text) = RECIPES[pick - 1];
+                app.chain.steps[index].prompt = text.to_string();
+                app.chain.console.push(format!(
+                    "Step {number}: prompt set to the \"{name}\" recipe."
+                ));
+                pick = 0;
+            }
+            ui.data_mut(|data| data.insert_temp(pick_id, pick));
+        });
+    });
 }
 
 pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
@@ -499,8 +669,11 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                     {
                         if let Some(index) = app.chain.selected_step {
                             if index < app.chain.steps.len() {
-                                app.chain.steps[index] =
-                                    crate::presets::capture_caption_settings(app);
+                                // The Auto-Captioner has no input picks; keep the step's.
+                                let picks = app.chain.steps[index].input_steps.clone();
+                                let mut snapshot = crate::presets::capture_caption_settings(app);
+                                snapshot.input_steps = picks;
+                                app.chain.steps[index] = snapshot;
                             }
                         }
                     }
@@ -521,6 +694,14 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                         if let Some(index) = app.chain.selected_step.take() {
                             if index < app.chain.steps.len() {
                                 app.chain.steps.remove(index);
+                                let removed = index as u32 + 1;
+                                remap_inputs(&mut app.chain.steps, |number| {
+                                    match number.cmp(&removed) {
+                                        std::cmp::Ordering::Equal => None,
+                                        std::cmp::Ordering::Greater => Some(number - 1),
+                                        std::cmp::Ordering::Less => Some(number),
+                                    }
+                                });
                             }
                         }
                     }
@@ -528,6 +709,7 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                         if let Some(index) = app.chain.selected_step {
                             if index > 0 {
                                 app.chain.steps.swap(index - 1, index);
+                                swap_numbers_in_inputs(&mut app.chain.steps, index);
                                 app.chain.selected_step = Some(index - 1);
                             }
                         }
@@ -536,6 +718,7 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                         if let Some(index) = app.chain.selected_step {
                             if index + 1 < app.chain.steps.len() {
                                 app.chain.steps.swap(index, index + 1);
+                                swap_numbers_in_inputs(&mut app.chain.steps, index + 1);
                                 app.chain.selected_step = Some(index + 1);
                             }
                         }
@@ -543,33 +726,14 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                 });
             });
 
-            ui.horizontal(|ui| {
-                ui.add_enabled_ui(!running, |ui| {
-                    if ui
-                        .button("Use merge prompt")
-                        .on_hover_text(
-                            "Fills the prompt box with a prompt for a final step that merges \
-                             the captions from all earlier steps. Earlier steps can use 'Do not \
-                             add' as their caption position so only the final caption is saved.",
-                        )
-                        .clicked()
-                    {
-                        app.caption_prompt = tg_caption::prompt_templates::MERGE_PROMPT.to_string();
-                    }
-                    if ui
-                        .button("Use tags-to-prose prompt")
-                        .on_hover_text(
-                            "Fills the prompt box with a prompt that turns the WD tagger's tags \
-                             ({tags}) into a natural-language description. Use it in a step after \
-                             a WD tagger step, with 'Overwrite all tags' as its caption position.",
-                        )
-                        .clicked()
-                    {
-                        app.caption_prompt =
-                            tg_caption::prompt_templates::TAGS_TO_PROSE_PROMPT.to_string();
-                    }
-                });
-            });
+            if let Some(index) = app
+                .chain
+                .selected_step
+                .filter(|index| *index < app.chain.steps.len())
+            {
+                ui.separator();
+                step_editor(ui, app, index, running);
+            }
 
             if running {
                 let total = app.chain.step_total.max(1);
@@ -793,35 +957,37 @@ mod tests {
         let mut map: HashMap<PathBuf, Vec<StepOutput>> = HashMap::new();
         // Step 1 failed for this image (nothing recorded), step 2 produced text.
         pad_to_step(map.entry(image.clone()).or_default(), 1);
-        record_step_output(&mut map, &image, 1, "Qwen", "A cat.");
+        record_step_output(&mut map, &image, 1, "Qwen", "A cat.", false);
         let outputs = &map[&image];
         assert_eq!(outputs.len(), 2);
         assert_eq!(
             outputs[0],
             StepOutput {
                 label: String::new(),
-                text: String::new()
+                text: String::new(),
+                is_tags: false,
             }
         );
         assert_eq!(
             outputs[1],
             StepOutput {
                 label: "Qwen".into(),
-                text: "A cat.".into()
+                text: "A cat.".into(),
+                is_tags: false,
             }
         );
         // Recording a later step with no earlier record pads the gap too.
-        record_step_output(&mut map, &image, 3, "Joy", "Cat, sitting.");
+        record_step_output(&mut map, &image, 3, "Joy", "Cat, sitting.", false);
         let outputs = &map[&image];
         assert_eq!(outputs.len(), 4);
         assert!(outputs[2].text.is_empty());
         assert_eq!(outputs[3].text, "Cat, sitting.");
         // Re-recording the same step replaces it rather than appending.
-        record_step_output(&mut map, &image, 1, "Qwen", "A cat sits.");
+        record_step_output(&mut map, &image, 1, "Qwen", "A cat sits.", false);
         assert_eq!(map[&image].len(), 4);
         assert_eq!(map[&image][1].text, "A cat sits.");
         // Another image is independent.
-        record_step_output(&mut map, Path::new("/data/b.png"), 0, "WD", "1girl");
+        record_step_output(&mut map, Path::new("/data/b.png"), 0, "WD", "1girl", true);
         assert_eq!(map[Path::new("/data/b.png")].len(), 1);
     }
 
@@ -830,17 +996,106 @@ mod tests {
         use tg_core::prompt_vars::replace_template_variables_with_steps;
         let image = PathBuf::from("/data/a.png");
         let mut map: HashMap<PathBuf, Vec<StepOutput>> = HashMap::new();
-        record_step_output(&mut map, &image, 0, "WD tagger", "1girl, smile");
+        record_step_output(&mut map, &image, 0, "WD tagger", "1girl, smile", true);
         pad_to_step(map.get_mut(&image).unwrap(), 1);
-        record_step_output(&mut map, &image, 2, "JoyCaption", "A smiling girl.");
+        record_step_output(&mut map, &image, 2, "JoyCaption", "A smiling girl.", false);
         let expanded = replace_template_variables_with_steps(
             tg_caption::prompt_templates::MERGE_PROMPT,
             &[],
             &image,
             &map[&image],
+            &[],
         );
-        assert!(expanded.contains("Caption 1 (WD tagger): 1girl, smile"));
+        assert!(expanded.contains("Tags 1 (WD tagger): 1girl, smile"));
         assert!(expanded.contains("Caption 3 (JoyCaption): A smiling girl."));
         assert!(!expanded.contains("{captions}"));
+    }
+
+    #[test]
+    fn tags_to_prose_reads_the_tagger_output_even_when_it_is_not_written_to_the_file() {
+        use tg_core::prompt_vars::replace_template_variables_with_steps;
+        let image = PathBuf::from("/data/a.png");
+        let mut map: HashMap<PathBuf, Vec<StepOutput>> = HashMap::new();
+        // Step 1 is the WD tagger with "Do not add": the sidecar stays empty.
+        record_step_output(&mut map, &image, 0, "WD tagger", "1girl, smile", true);
+        let outputs = &map[&image];
+        // Step 2 picks step 1 and uses the tags-to-prose recipe.
+        let expanded = replace_template_variables_with_steps(
+            tg_caption::prompt_templates::TAGS_TO_PROSE_PROMPT,
+            &[],
+            &image,
+            outputs,
+            &[1],
+        );
+        assert!(expanded.starts_with("These tags were produced by an image tagger: 1girl, smile"));
+        // Step 2 picks no tagger output: the sidecar tags (none) are used.
+        let unpicked = replace_template_variables_with_steps("[{tags}]", &[], &image, outputs, &[]);
+        assert_eq!(unpicked, "[1girl, smile]");
+    }
+
+    #[test]
+    fn describe_step_shows_picked_inputs() {
+        let mut picked = step("remote", "x", "Insert after last tag");
+        picked.input_steps = vec![1, 3];
+        assert_eq!(
+            describe_step(&picked, 4),
+            "4. remote API (Insert after last tag) [uses 1,3] - \"x\""
+        );
+        let plain = step("wd_tagger", "", "Do not add to tags");
+        assert_eq!(
+            describe_step(&plain, 1),
+            "1. WD tagger (Do not add to tags)"
+        );
+    }
+
+    #[test]
+    fn toggling_inputs_keeps_them_sorted_and_unique() {
+        let mut inputs = Vec::new();
+        toggle_input(&mut inputs, 3, true);
+        toggle_input(&mut inputs, 1, true);
+        toggle_input(&mut inputs, 3, true);
+        assert_eq!(inputs, vec![1, 3]);
+        toggle_input(&mut inputs, 1, false);
+        assert_eq!(inputs, vec![3]);
+        toggle_input(&mut inputs, 3, false);
+        // Unticking everything is the default: all earlier steps.
+        assert!(inputs.is_empty());
+    }
+
+    #[test]
+    fn picks_of_a_later_or_own_step_are_reported() {
+        let mut second = step("remote", "x", "Insert after last tag");
+        second.input_steps = vec![1, 2, 3];
+        let mut first = step("wd_tagger", "", "Do not add to tags");
+        first.input_steps = vec![1];
+        let steps = [first, second, step("remote", "y", "Insert after last tag")];
+        assert_eq!(invalid_inputs(&steps), vec![(1, 1), (2, 2), (2, 3)]);
+        assert!(invalid_inputs(&[step("remote", "x", "Insert after last tag")]).is_empty());
+    }
+
+    #[test]
+    fn reordering_and_removing_steps_keeps_picks_on_the_same_steps() {
+        let mut a = step("wd_tagger", "", "Do not add to tags");
+        let mut b = step("remote", "b", "Do not add to tags");
+        let mut c = step("remote", "c", "Insert after last tag");
+        b.input_steps = vec![1];
+        c.input_steps = vec![1, 2];
+        let mut steps = vec![a.clone(), b.clone(), c.clone()];
+        // Move step 2 up: its pick of step 1 becomes a pick of step 2 (itself).
+        steps.swap(0, 1);
+        swap_numbers_in_inputs(&mut steps, 1);
+        assert_eq!(steps[0].input_steps, vec![2]); // moved step now reads itself
+        assert_eq!(steps[2].input_steps, vec![1, 2]); // unchanged numbers still swapped
+                                                      // Remove the first step: picks of it vanish and later numbers shift down.
+        a.input_steps.clear();
+        let mut steps = vec![a, b, c];
+        steps.remove(0);
+        remap_inputs(&mut steps, |number| match number.cmp(&1) {
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(number - 1),
+            std::cmp::Ordering::Less => Some(number),
+        });
+        assert!(steps[0].input_steps.is_empty());
+        assert_eq!(steps[1].input_steps, vec![1]);
     }
 }

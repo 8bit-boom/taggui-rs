@@ -52,13 +52,20 @@ fn image_prompt(
     path: &Path,
     separator: &str,
     step_outputs: Option<&HashMap<PathBuf, Vec<StepOutput>>>,
+    input_steps: &[u32],
 ) -> String {
     let tags = tg_core::sidecar::read_tags(path, separator).unwrap_or_default();
     let steps = step_outputs
         .and_then(|outputs| outputs.get(path))
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    tg_core::prompt_vars::replace_template_variables_with_steps(template, &tags, path, steps)
+    tg_core::prompt_vars::replace_template_variables_with_steps(
+        template,
+        &tags,
+        path,
+        steps,
+        input_steps,
+    )
 }
 
 /// Post-process a model reply. When reasoning is being kept, split it off,
@@ -138,6 +145,8 @@ pub fn spawn_caption_run(
     };
     let targets = options.targets;
     let step_outputs = options.step_outputs;
+    // Which earlier chain outputs this step reads (empty = all of them).
+    let input_steps = settings.input_steps.clone();
     let mut log_lines = Vec::new();
     let workers: Vec<JoinHandle<()>> = match settings.backend.as_str() {
         "local" => {
@@ -233,7 +242,13 @@ pub fn spawn_caption_run(
                         paths
                             .get(&index)
                             .map(|path| {
-                                image_prompt(&prompt, path, &separator, step_outputs.as_deref())
+                                image_prompt(
+                                    &prompt,
+                                    path,
+                                    &separator,
+                                    step_outputs.as_deref(),
+                                    &input_steps,
+                                )
                             })
                             .unwrap_or_else(|| prompt.clone())
                     },
@@ -361,6 +376,7 @@ pub fn spawn_caption_run(
                     let separator = separator.clone();
                     let post = post.clone();
                     let step_outputs = step_outputs.clone();
+                    let input_steps = input_steps.clone();
                     std::thread::spawn(move || loop {
                         if cancel.load(Ordering::Relaxed) {
                             return;
@@ -369,8 +385,13 @@ pub fn spawn_caption_run(
                             return;
                         };
                         let started = std::time::Instant::now();
-                        let prompt =
-                            image_prompt(&prompt, &path, &separator, step_outputs.as_deref());
+                        let prompt = image_prompt(
+                            &prompt,
+                            &path,
+                            &separator,
+                            step_outputs.as_deref(),
+                            &input_steps,
+                        );
                         let (caption, error) = match caption_image_with_retry(
                             &config, &path, &prompt, &params, &cancel,
                         ) {
@@ -532,23 +553,34 @@ mod tests {
                 StepOutput {
                     label: "WD tagger".into(),
                     text: "1girl".into(),
+                    is_tags: true,
                 },
                 StepOutput {
                     label: "Qwen".into(),
                     text: "A girl.".into(),
+                    is_tags: false,
                 },
             ],
         );
         assert_eq!(
-            image_prompt("{step1} | {previous}", &image, ",", Some(&outputs)),
+            image_prompt("{step1} | {previous}", &image, ",", Some(&outputs), &[]),
             "1girl | A girl."
         );
         assert_eq!(
-            image_prompt("{captions}", &image, ",", Some(&outputs)),
-            "Caption 1 (WD tagger): 1girl\n\nCaption 2 (Qwen): A girl."
+            image_prompt("{captions}", &image, ",", Some(&outputs), &[]),
+            "Tags 1 (WD tagger): 1girl\n\nCaption 2 (Qwen): A girl."
+        );
+        // The step's picked inputs apply: only step 2, and {tags} stays the
+        // sidecar's (empty here) because the tag output was not picked.
+        assert_eq!(
+            image_prompt("{inputs}|{tags}", &image, ",", Some(&outputs), &[2]),
+            "Caption 2 (Qwen): A girl.|"
         );
         // Another image has no outputs; normal runs pass no map at all.
-        assert_eq!(image_prompt("[{step1}]", &other, ",", Some(&outputs)), "[]");
-        assert_eq!(image_prompt("[{step1}]", &image, ",", None), "[]");
+        assert_eq!(
+            image_prompt("[{step1}]", &other, ",", Some(&outputs), &[]),
+            "[]"
+        );
+        assert_eq!(image_prompt("[{step1}]", &image, ",", None, &[]), "[]");
     }
 }

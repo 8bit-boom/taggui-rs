@@ -42,7 +42,7 @@ Legend: **done** | partial | deferred | n/a (not applicable)
 | Convert images dialog | **done** | `convert.rs`: format/quality/resize, optional delete-originals, summary window |
 | Multi-image caption confirmation | **done** | `panels.rs::caption_confirm_window`; the finish "alert" is a log line (egui has no modal QMessageBox) |
 | Model chains dialog | **done** | `chains.rs` over the shared `runner.rs`; TOML `model_chains` map |
-| Chain merge step | **done** | `{step1}`..`{stepN}`, `{previous}`/`{last}`, `{captions}` expand from earlier steps' captions per image (`tg-core::prompt_vars`, `chains.rs` records them with padding so numbering stays aligned); "Use merge prompt" / "Use tags-to-prose prompt" buttons (`tg-caption::prompt_templates`). Unit-tested in `prompt_vars`, `runner` and `chains`; not a Python feature |
+| Chain merge step | **done** | `{step1}`..`{stepN}`, `{previous}`/`{last}`, `{captions}`/`{inputs}` expand from earlier steps' outputs per image (`tg-core::prompt_vars`, `chains.rs` records them with padding so numbering stays aligned). Each step picks which earlier outputs it reads (`CaptionSettings.input_steps`, the Selected step editor in Model Chains); WD tagger outputs are tagged as tags and feed `{tags}` when picked; "Do not add" keeps helper outputs out of the caption file; prompt recipes (`tg-caption::prompt_templates`: merge, tags to prose, tags as hints). Unit-tested in `prompt_vars`, `runner` and `chains`; not a Python feature |
 | AI comparison dialog | **done** | `ai_compare.rs` (GUI) + `tg-caption::ai_compare` (pure logic); Unsloth auto-detection n/a |
 
 ## Auto-captioning (tg-caption)

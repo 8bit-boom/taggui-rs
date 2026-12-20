@@ -272,8 +272,15 @@ Each backend remembers its own settings.
     bare `{step}` is left as text.
   * `{previous}` or `{last}` - the caption of the most recent step (empty if
     that step produced nothing for this image).
-  * `{captions}` - every earlier non-empty caption, one per paragraph, labelled
-    with its step number and model: `Caption 1 (WD tagger): 1girl, smile`.
+  * `{captions}` (same as `{inputs}`) - the chosen earlier outputs, one per
+    paragraph, labelled with their step number and model:
+    `Caption 2 (Qwen3-VL): A girl smiles.`. A WD tagger output is labelled
+    `Tags 1 (WD tagger): 1girl, smile`. Which outputs are chosen is set per
+    step in the [Selected step editor](#merging-several-models-into-one-caption).
+  * `{tags}` - normally the image's tags from its caption file. If you
+    tick a WD tagger step as an input, the ticked tag outputs are used
+    instead, so a tagger step set to *Do not add* can still feed a later
+    step. With nothing ticked it always reads the caption file.
   * Outside a chain these expand to empty text.
   * Escape a literal brace with a backslash, as with the other variables:
     `\{step1\}`.
@@ -478,7 +485,7 @@ To change a saved chain: choose it in the drop-down, then
 
 * **Load Step** copies the selected step into the Auto-Captioner so you can
   change it, and **Replace Step** writes the Auto-Captioner back over the
-  selected step;
+  selected step (the step keeps its input picks, see below);
 * add, remove and reorder steps as above;
 * press **Save** to store your edits over the chain (or **Save As...** to make
   a copy). Edits are not stored until you save.
@@ -495,43 +502,73 @@ the next step needs a different model.
 
 ### Merging several models into one caption
 
-A chain step can read the captions that the earlier steps produced for the same
-image (see the variables in [section 9](#the-common-settings)). That lets a final
-step combine them into one caption, so the intermediate captions never have to
-be saved.
+Every step's output is kept in memory for the images of the run, so a later
+step can read it without the output ever being saved. Two things control this,
+both set per step in the **Selected step** editor (click a step in the list):
+
+* **Step N inputs** - one checkbox for each earlier step (`1. WD tagger
+  (tags)`, `2. Qwen3-VL`, ...). Tick the steps whose outputs this step should
+  read. Ticking nothing means **all earlier steps** (the window says so). Only
+  earlier steps can be ticked; a pick that names the step itself or a later
+  one is reported in the console when the chain starts and then ignored. The
+  list shows the picks, for example `3. JoyCaption (Do not add) [uses 1,3]`.
+  Moving or removing steps renumbers the picks, so each one keeps pointing at
+  the same step.
+* **Keep this step's output out of the caption file (Do not add)** - the step
+  still runs and its output is still available to the steps that read it, but
+  the image's caption file is not changed. Untick it to write the output to the
+  file again (the position goes back to *Insert after last tag*).
+
+**Prompt recipe** fills the step's prompt box with a ready-made prompt. Pick
+one from the drop-down:
+
+* **Merge selected captions** - uses `{captions}`: the picked outputs,
+  labelled, for the model to merge into one caption while it looks at the
+  image.
+* **Tags to natural language** - uses `{tags}`: the picked WD tagger output
+  (or the file's tags when no tagger output is picked), turned into a
+  description.
+* **Describe with tags as hints** - uses `{tags}` as hints the model may
+  ignore when they do not match the image.
+
+A recipe replaces the prompt text, and you can edit it afterwards. Picking a
+recipe adds a line to the console.
 
 Worked example - four steps, three of them only feed the last one:
 
 1. Step 1: **WD Tagger**, caption position *Do not add*.
 2. Step 2: **Qwen3-VL**, any prompt you like, caption position *Do not add*.
 3. Step 3: **JoyCaption**, any prompt you like, caption position *Do not add*.
-4. Step 4: the final model, with the prompt from **Use merge prompt** (in the
-   Model Chains window), caption position *Overwrite all tags*.
+4. Step 4: the final model, with the **Merge selected captions** recipe,
+   caption position *Overwrite all tags*. In **Step 4 inputs**, tick
+   `1. WD tagger (tags)`, `2. Qwen3-VL` and `3. JoyCaption`.
 
-The merge prompt contains `{captions}`, so step 4 sees "Caption 1 (WD tagger):
-...", "Caption 2 (Qwen3-VL): ...", "Caption 3 (JoyCaption): ..." for each image,
-looks at the image itself, and writes one caption. Only step 4 is saved. A
-step with *Do not add* still runs and its output is still available to later
-steps; it only leaves the sidecar untouched.
+Step 4 sees "Tags 1 (WD tagger): ...", "Caption 2 (Qwen3-VL): ...", "Caption 3
+(JoyCaption): ..." for each image, looks at the image itself, and writes one
+caption. Only step 4 is saved. Steps 1 to 3 still run and their outputs are
+still available, they just leave the caption file untouched.
 
 Notes:
 
-* **Use merge prompt** fills the Auto-Captioner prompt box; it does not add a
-  step. Change the step's model and position as you like.
+* The recipe only fills the prompt box of the step. Change the step's model and
+  position as you like.
 * Models are reused between steps when the next step uses the same model (see
   above), so a merge chain that calls one model twice loads it once.
 * A variable reads each image's own earlier outputs, so a step that failed for
   one image simply leaves that image's slot empty for later steps.
+* **Replace Step** writes the Auto-Captioner's settings over the step, but
+  keeps the step's input picks.
 
 **Tags to prose** is a two-step recipe:
 
-1. Step 1: **WD Tagger**, caption position *Overwrite all tags*. The tags must
-   be written to the sidecar, because `{tags}` is read from there.
-2. Step 2: any language model, with the prompt from **Use tags-to-prose
-   prompt** (it contains `{tags}`), caption position *Overwrite all tags*.
+1. Step 1: **WD Tagger**, caption position *Do not add*. Its tags are kept for
+   the next step, and the file is not touched.
+2. Step 2: any language model with the **Tags to natural language** recipe, in
+   **Step 2 inputs** tick `1. WD tagger (tags)`, caption position *Overwrite
+   all tags*.
 
-Step 2 replaces the tag list with the prose, so the sidecar ends up holding
-only the description.
+Step 2 replaces the tag list with the prose, so the caption file ends up
+holding only the description.
 
 ## 13. Comparing prompts and models
 
