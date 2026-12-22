@@ -84,6 +84,10 @@ impl ChainState {
             InputTrust { step: 1, level: 0 },
             InputTrust { step: 2, level: 2 },
         ];
+        // A fourth step with a ticked input its prompt never uses, so the
+        // one-click fix and Fix all show up.
+        let mut loose = make("remote", "gemma", "Describe.", "Insert after last tag");
+        loose.input_steps = vec![1];
         state.steps = vec![
             make("wd_tagger", "", "", "Do not add to tags"),
             make(
@@ -93,8 +97,9 @@ impl ChainState {
                 "Do not add to tags",
             ),
             merge,
+            loose,
         ];
-        state.selected_step = Some(2);
+        state.selected_step = Some(3);
         state.open = true;
         state
     }
@@ -246,20 +251,28 @@ pub fn open(app: &mut TagGuiApp) {
     state.confirm_continue = false;
 }
 
-/// Snapshot the visible images and begin at step 0 (called after the
-/// multi-image confirmation, or directly for a single image).
-pub fn begin_run(app: &mut TagGuiApp) {
-    // The multi-selection if there is one, else the visible images (the
-    // "skip tagged" option does not apply: later steps need tagged images).
-    let indices: Vec<usize> = if app.multi_selected.len() > 1 {
-        app.visible_indices
+/// The images a chain run covers: the multi-selection when there is one, else
+/// the single selected image, else every visible image. The "skip tagged"
+/// option does not apply: later steps need tagged images.
+pub fn chain_targets(app: &TagGuiApp) -> Vec<usize> {
+    if app.multi_selected.len() > 1 {
+        return app
+            .visible_indices
             .iter()
             .copied()
             .filter(|index| app.multi_selected.contains(index))
-            .collect()
-    } else {
-        app.visible_indices.clone()
-    };
+            .collect();
+    }
+    match app.selected {
+        Some(selected) if app.visible_indices.contains(&selected) => vec![selected],
+        _ => app.visible_indices.clone(),
+    }
+}
+
+/// Snapshot the target images and begin at step 0 (called after the
+/// multi-image confirmation, or directly for a single image).
+pub fn begin_run(app: &mut TagGuiApp) {
+    let indices: Vec<usize> = chain_targets(app);
     let targets: Vec<(usize, PathBuf)> = indices
         .into_iter()
         .map(|index| (index, app.images[index].path.clone()))
@@ -1355,7 +1368,7 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                             app.chain
                                 .console
                                 .push("Select at least one image first.".to_string());
-                        } else if app.visible_indices.len() > 1 {
+                        } else if chain_targets(app).len() > 1 {
                             app.caption_confirm_show_alert =
                                 app.settings.show_alert_when_captioning_finished;
                             app.caption_confirm_runs_chain = true;

@@ -490,7 +490,9 @@ To change a saved chain: choose it in the drop-down, then
 * press **Save** to store your edits over the chain (or **Save As...** to make
   a copy). Edits are not stored until you save.
 
-**Run Chain** runs every step in order. Each step uses its own caption
+**Run Chain** runs every step in order over the images it covers: the
+multi-selection if there is one, else the single selected image, else every
+visible image (a confirmation names the count when more than one). Each step uses its own caption
 position, so a first step set to *Overwrite all tags* followed by steps set to
 *Insert after last tag* builds up a caption in layers. The window shows
 step and image progress and a console. If a step fails for every image, you

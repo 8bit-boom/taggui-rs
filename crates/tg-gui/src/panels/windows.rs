@@ -524,7 +524,11 @@ pub fn caption_confirm_window(ctx: &egui::Context, app: &mut TagGuiApp) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            let count = app.caption_run_target_count();
+            let count = if app.caption_confirm_runs_chain {
+                crate::chains::chain_targets(app).len()
+            } else {
+                app.caption_run_target_count()
+            };
             ui.label(format!("Caption {count} selected images?"));
             let before = app.caption_confirm_show_alert;
             ui.checkbox(

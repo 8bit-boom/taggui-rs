@@ -245,3 +245,22 @@ fn retry_failed_captions_without_failures_does_nothing() {
     assert_eq!(app.retry_targets, None);
     assert!(!app.caption_running);
 }
+
+#[test]
+fn chain_runs_one_selected_image_not_all_visible() {
+    let mut app = app_with(5);
+    // One image selected: only that image, not every visible one.
+    app.selected = Some(2);
+    assert_eq!(crate::chains::chain_targets(&app), vec![2]);
+    // A multi-selection of two or more is used as is.
+    app.multi_selected = [1usize, 3].into_iter().collect();
+    assert_eq!(crate::chains::chain_targets(&app), vec![1, 3]);
+    // Nothing selected: every visible image.
+    app.multi_selected.clear();
+    app.selected = None;
+    assert_eq!(crate::chains::chain_targets(&app), vec![0, 1, 2, 3, 4]);
+    // A selected image that is filtered out is not a target.
+    app.visible_indices = vec![0, 1];
+    app.selected = Some(4);
+    assert_eq!(crate::chains::chain_targets(&app), vec![0, 1]);
+}
