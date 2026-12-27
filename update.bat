@@ -96,6 +96,7 @@ rem ^(CMakeCache.txt without the generated project^); the cmake crate then
 rem skips reconfiguration and every build dies with MSB1009. Remove any
 rem such broken build tree before building.
 call :purge_broken_cmake
+if defined CUDA_DIR call :purge_mismatched_cmake
 
 echo [update] Rebuilding (usually much faster than the first build)...
 cargo build --release -p tg-gui !BUILD_FEATURES!
@@ -174,6 +175,24 @@ for /d %%F in ("target\release\build\llama-cpp-sys-2-*") do (
             echo [update] Removing a stale partial cmake build tree...
             rd /s /q "%%F\out\build"
             set "PURGED=1"
+        )
+    )
+)
+exit /b 0
+
+:purge_mismatched_cmake
+rem A cmake cache configured against a different CUDA toolkit (for example
+rem v13.2 headers left over from an earlier run while the build now uses
+rem v13.5) makes nvcc fail with C1189. CMake skips reconfiguring a cache that
+rem already exists, so remove any build tree whose cache does not name the
+rem selected toolkit folder. The next build then reconfigures from scratch.
+for %%I in ("!CUDA_DIR!") do set "CUDA_FOLDER_NAME=%%~nxI"
+for /d %%F in ("target\release\build\llama-cpp-sys-2-*") do (
+    if exist "%%F\out\build\CMakeCache.txt" (
+        findstr /i /c:"!CUDA_FOLDER_NAME!" "%%F\out\build\CMakeCache.txt" >nul 2>nul
+        if errorlevel 1 (
+            echo [update] Removing a cmake cache configured for a different CUDA toolkit...
+            rd /s /q "%%F\out\build"
         )
     )
 )
