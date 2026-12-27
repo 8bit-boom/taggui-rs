@@ -1,0 +1,602 @@
+version: 7
+platforms:
+- name: win-64
+  virtual-packages:
+  - __win=10.0
+  - __archspec=0=x86_64
+environments:
+  default:
+    channels:
+    - url: https://conda.anaconda.org/conda-forge/
+    - url: https://conda.anaconda.org/nvidia/
+    packages:
+      win-64:
+      - conda: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.11.20-h4c7d964_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/cuda-cccl_win-64-13.3.5.0.6-h57928b3_2.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/cuda-crt-dev_win-64-13.5.79-h57928b3_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/cuda-cudart-dev_win-64-13.5.76-h5461014_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/cuda-cudart-static_win-64-13.5.76-h5461014_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/cuda-cudart_win-64-13.5.76-h5461014_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/cuda-nvcc-dev_win-64-13.5.79-h36c15f3_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/cuda-nvvm-dev_win-64-13.5.79-h57928b3_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/cuda-version-13.5-h3499c3b_3.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/libnvptxcompiler-dev_win-64-13.5.79-h57928b3_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/rust-std-x86_64-pc-windows-msvc-1.100.1-h5a2a77e_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/vswhere-3.1.7-h40126e0_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/bzip2-1.0.8-h0ad9c76_10.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/cmake-4.5.1-hfcf3192_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/cuda-crt-tools-13.5.79-h57928b3_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/cuda-cudart-13.5.76-h5461014_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/cuda-cudart-dev-13.5.76-h5461014_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/cuda-cudart-static-13.5.76-h5461014_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/cuda-nvcc-13.5.79-hbf28a01_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/cuda-nvcc-impl-13.5.79-h4233976_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/cuda-nvcc-tools-13.5.79-h5461014_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/cuda-nvcc_win-64-13.5.79-h2244681_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/cuda-nvvm-impl-13.5.79-h6590445_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/cuda-nvvm-tools-13.5.79-h6590445_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/icu-79.1-h5112557_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/krb5-1.22.5-pl5321h412b070_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/libcurl-8.24.0-hbbc124c_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/libexpat-2.11.0-h5461014_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/liblzma-5.8.5-h6590445_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/libnvptxcompiler-dev-13.5.79-h57928b3_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/libpsl-0.23.3-h6a2ebfe_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/libssh2-1.11.1-h432faae_3.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/libuv-1.52.1-h6a83c73_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/libzlib-1.3.2-h6590445_4.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/openssl-4.1.1-hcddeb53_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/rust-1.100.1-h72017ee_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.28000.0-h57928b3_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/vc-14.5-h17caf24_46.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/vc14_runtime-14.52.37029-h0e191be_46.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/vcomp14-14.52.37029-h54d7a3b_46.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/vs2026_win-64-19.52.37029-h17caf24_46.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/vs_win-64-2026.2-h17caf24_46.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/zstd-1.6.0-h49982e4_0.conda
+packages:
+- conda: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.11.20-h4c7d964_0.conda
+  sha256: 9e92b9ee484d3042c22db7d6b731f57e821c96f793c05531b37fd714c6041d48
+  md5: b2198f236b3c75a75814abbac27f687c
+  depends:
+  - __win
+  license: ISC
+  run_exports: {}
+  size: 123558
+  timestamp: 1795239322848
+- conda: https://conda.anaconda.org/conda-forge/noarch/cuda-cccl_win-64-13.3.5.0.6-h57928b3_2.conda
+  sha256: 8454b9f7c79c2d286a8f642582fae13dca57b7d060ea17ec50d9ae7d16ea2652
+  md5: 7f31f607b171bdb3e491bdba3b544967
+  depends:
+  - cuda-version >=13.5,<13.6.0a0
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 1746628
+  timestamp: 1797038833574
+- conda: https://conda.anaconda.org/conda-forge/noarch/cuda-crt-dev_win-64-13.5.79-h57928b3_1.conda
+  sha256: 11ddbd36ec98bc88a8878e5254833c95f85609b8c48b5b1623f5cd5ac38d91db
+  md5: a3ed2330b9e66a99182724aec9ec64e1
+  depends:
+  - cuda-version >=13.5,<13.6.0a0
+  constrains:
+  - cuda-crt-dev_win-arm64 <0a0
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 129027
+  timestamp: 1796909805794
+- conda: https://conda.anaconda.org/conda-forge/noarch/cuda-cudart-dev_win-64-13.5.76-h5461014_1.conda
+  sha256: 051196eb07e38ac260cced05bc8905ac5997e36df1f9901c38c3502c20b2f744
+  md5: 2dcd5ba3e2fc1e78250e09db9627ef63
+  depends:
+  - cuda-cccl_win-64
+  - cuda-cudart-static_win-64
+  - cuda-cudart_win-64
+  - cuda-version >=13.5,<13.6.0a0
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 1645572
+  timestamp: 1796882500034
+- conda: https://conda.anaconda.org/conda-forge/noarch/cuda-cudart-static_win-64-13.5.76-h5461014_1.conda
+  sha256: ec59a33a2c452b2162fe6238b4fc93331f4ed34fe7677e36e5c8ebd5d3cc8309
+  md5: c4b67c8852cabaeffe750b2f2b49b183
+  depends:
+  - cuda-version >=13.5,<13.6.0a0
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 86279
+  timestamp: 1796882492524
+- conda: https://conda.anaconda.org/conda-forge/noarch/cuda-cudart_win-64-13.5.76-h5461014_1.conda
+  sha256: 4b81c1340d3aaedb63606af5ef95433bfc532620f72e05198b31b8e8c60b0ee8
+  md5: c9e8f166848dbb2182be8965b401c41d
+  depends:
+  - cuda-version >=13.5,<13.6.0a0
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 28015
+  timestamp: 1796882493593
+- conda: https://conda.anaconda.org/conda-forge/noarch/cuda-nvcc-dev_win-64-13.5.79-h36c15f3_1.conda
+  sha256: 5b358f546020f5b3ddc736908041936e2d32f43f69fe11a8bf04d62a84e6ebfe
+  md5: 845c80fc463e14eafdc882a95d73b45c
+  depends:
+  - cuda-crt-dev_win-64 13.5.79 h57928b3_1
+  - cuda-nvvm-dev_win-64 13.5.79 h57928b3_1
+  - cuda-version >=13.5,<13.6.0a0
+  - libnvptxcompiler-dev_win-64 13.5.79 h57928b3_1
+  constrains:
+  - cuda-nvcc-dev_win-arm64 <0a0
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 34422
+  timestamp: 1796909959706
+- conda: https://conda.anaconda.org/conda-forge/noarch/cuda-nvvm-dev_win-64-13.5.79-h57928b3_1.conda
+  sha256: 1b01c2d64751f3e2005701dae7e4b1bff31b6538c1d197dd7012446eea69fe5c
+  md5: 5026015d5d7a0c970e573e30bf021b53
+  depends:
+  - cuda-version >=13.5,<13.6.0a0
+  constrains:
+  - cuda-nvvm-dev_win-arm64 <0a0
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 37714
+  timestamp: 1796909807813
+- conda: https://conda.anaconda.org/conda-forge/noarch/cuda-version-13.5-h3499c3b_3.conda
+  sha256: f6d5c12966fd5e050f8202b4cbfa275061f0df64a378f822b8ebc9a31df36250
+  md5: b1f58e64d8125e60fb8d3d9046058271
+  constrains:
+  - __cuda >=13
+  - cudatoolkit 13.5|13.5.*
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 21361
+  timestamp: 1793820338666
+- conda: https://conda.anaconda.org/conda-forge/noarch/libnvptxcompiler-dev_win-64-13.5.79-h57928b3_1.conda
+  sha256: 64bf667da15c4870a664ac8a73874ac31aabc230a7e24229e949276aa36ef1ea
+  md5: ff44ee0233ada9c17a50c6405036f155
+  depends:
+  - cuda-version >=13.5,<13.6.0a0
+  constrains:
+  - libnvptxcompiler-dev_win-arm64 <0a0
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 30701177
+  timestamp: 1796909872415
+- conda: https://conda.anaconda.org/conda-forge/noarch/rust-std-x86_64-pc-windows-msvc-1.100.1-h5a2a77e_0.conda
+  sha256: 3f1eb9efdcc4b2a7382273fe8eb2d3c5edc568a2221e2bd1126cefbc26576bbc
+  md5: 324708752bb66a4b22e3a6cfb2015dbe
+  depends:
+  - __win
+  constrains:
+  - rust >=1.100.1,<1.100.2.0a0
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 31047945
+  timestamp: 1796262341353
+- conda: https://conda.anaconda.org/conda-forge/noarch/vswhere-3.1.7-h40126e0_1.conda
+  sha256: b72270395326dc56de9bd6ca82f63791b3c8c9e2b98e25242a9869a4ca821895
+  md5: f622897afff347b715d046178ad745a5
+  depends:
+  - __win
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 238764
+  timestamp: 1745560912727
+- conda: https://conda.anaconda.org/conda-forge/win-64/bzip2-1.0.8-h0ad9c76_10.conda
+  sha256: 04767466ee9227c9c57ab2c6503e0149177d34111c7418d2f420297acb1eb229
+  md5: c3301c058362f340100d91cd8be0393f
+  depends:
+  - ucrt >=10.0.20348.0
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35208
+  license: bzip2-1.0.6
+  license_family: BSD
+  run_exports:
+    weak:
+    - bzip2 >=1.0.8,<2.0a0
+  size: 55919
+  timestamp: 1785906343696
+- conda: https://conda.anaconda.org/conda-forge/win-64/cmake-4.5.1-hfcf3192_1.conda
+  sha256: 865ead7d3a7efc67f01a133aa43cb150f80098be178c5f876d7a2960d6451851
+  md5: da10c0fb1db8bba7eaa3fba1576d6e3d
+  depends:
+  - vc14_runtime >=14.44.35211
+  - ucrt >=10.0.20348.0
+  - liblzma >=5.8.3,<6.0a0
+  - libzlib >=1.3.2,<2.0a0
+  - libcurl >=8.23.0,<9.0a0
+  - libuv >=1.52.1,<2.0a0
+  - zstd >=1.6.0,<1.7.0a0
+  - bzip2 >=1.0.8,<2.0a0
+  - libexpat >=2.11.0,<3.0a0
+  license: BSD-3-Clause
+  license_family: BSD
+  run_exports: {}
+  size: 18657900
+  timestamp: 1795676823270
+- conda: https://conda.anaconda.org/conda-forge/win-64/cuda-crt-tools-13.5.79-h57928b3_1.conda
+  sha256: 9cfa622dcd081faa962f167cef6dc247ddb53f38ea171900c56e20da714db798
+  md5: 4a431e13c211042a0c2f2a82e3e37691
+  depends:
+  - cuda-version >=13.5,<13.6.0a0
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 35589
+  timestamp: 1796909806957
+- conda: https://conda.anaconda.org/conda-forge/win-64/cuda-cudart-13.5.76-h5461014_1.conda
+  sha256: 33ab08377ffb2e8b183794a06ce4308e5051925629f9a6b4d36ef9e1a485bfd8
+  md5: 2b3e4a91054b2aa4a5a7fb79b446be26
+  depends:
+  - cuda-cudart_win-64 13.5.76 h5461014_1
+  - cuda-version >=13.5,<13.6.0a0
+  - ucrt >=10.0.20348.0
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 219082
+  timestamp: 1796882498941
+- conda: https://conda.anaconda.org/conda-forge/win-64/cuda-cudart-dev-13.5.76-h5461014_1.conda
+  sha256: c25f90dca0e4a98bf0a45746ad8f813039c2a141356f17f2016e62718efb90a6
+  md5: 2ae1361f36e43df4bf7ecf09072ecaf9
+  depends:
+  - cuda-cudart 13.5.76 h5461014_1
+  - cuda-cudart-dev_win-64 13.5.76 h5461014_1
+  - cuda-cudart-static 13.5.76 h5461014_1
+  - cuda-version >=13.5,<13.6.0a0
+  - ucrt >=10.0.20348.0
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 28089
+  timestamp: 1796882504079
+- conda: https://conda.anaconda.org/conda-forge/win-64/cuda-cudart-static-13.5.76-h5461014_1.conda
+  sha256: 4c24471e762139ff255ceef1810f4ab1eb76af9a9f0dbc9eb7866fe5a09c01d6
+  md5: 9388fbdb194ceed7a71c67a7d8d0437a
+  depends:
+  - cuda-cudart-static_win-64 13.5.76 h5461014_1
+  - cuda-version >=13.5,<13.6.0a0
+  - ucrt >=10.0.20348.0
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 28125
+  timestamp: 1796882503082
+- conda: https://conda.anaconda.org/conda-forge/win-64/cuda-nvcc-13.5.79-hbf28a01_1.conda
+  sha256: ebdd7144bc725c52626ddc6aade626dd4ab22bca7b2dd468249dc6f1c2ee9c00
+  md5: 61dc9a9770830327dd9fedb1713806a3
+  depends:
+  - cuda-nvcc_win-64 13.5.79.*
+  - vs_win-64
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 26816
+  timestamp: 1796884629379
+- conda: https://conda.anaconda.org/conda-forge/win-64/cuda-nvcc-impl-13.5.79-h4233976_1.conda
+  sha256: 5150dab3b8f8356ede4bcccce8ddd1d41503344f788545e5598113684d0accb3
+  md5: 3e135dad7bd3ddf5aea2a1724c598e52
+  depends:
+  - cuda-cudart-dev
+  - cuda-nvcc-dev_win-64 13.5.79 h36c15f3_1
+  - cuda-nvcc-tools 13.5.79 h5461014_1
+  - cuda-nvvm-impl 13.5.79 h6590445_1
+  - cuda-version >=13.5,<13.6.0a0
+  - libnvptxcompiler-dev 13.5.79 h57928b3_1
+  constrains:
+  - vc >=14.3
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 33410
+  timestamp: 1796909962998
+- conda: https://conda.anaconda.org/conda-forge/win-64/cuda-nvcc-tools-13.5.79-h5461014_1.conda
+  sha256: ba3be3f4925e8d76c56ea009409b6a246644d74ab5c9d41e48292632fc5208d5
+  md5: 84f133aeb9d5c9ee93439fd6c0b3899c
+  depends:
+  - cuda-crt-tools 13.5.79 h57928b3_1
+  - cuda-nvvm-tools 13.5.79 h6590445_1
+  - cuda-version >=13.5,<13.6.0a0
+  - ucrt >=10.0.20348.0
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 27804265
+  timestamp: 1796909932345
+- conda: https://conda.anaconda.org/conda-forge/win-64/cuda-nvcc_win-64-13.5.79-h2244681_1.conda
+  sha256: 1e03cfde71f18172591a6c27bdabae6cc79803fde19972cc792a8bce1a7c1367
+  md5: 31821c7f74a83e8bd79c4169863e8510
+  depends:
+  - cuda-cudart-dev_win-64 13.5.*
+  - cuda-nvcc-dev_win-64 13.5.79.*
+  - cuda-nvcc-impl 13.5.79.*
+  - cuda-nvcc-tools 13.5.79.*
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports:
+    strong:
+    - cuda-version >=13.5,<14
+  size: 28276
+  timestamp: 1796858110734
+- conda: https://conda.anaconda.org/conda-forge/win-64/cuda-nvvm-impl-13.5.79-h6590445_1.conda
+  sha256: ff4c378a594f902bf214ace41472867b069fb299257c625ec9017edcc8830b43
+  md5: 83c292808834c32e81ee1257efc8f058
+  depends:
+  - cuda-version >=13.5,<13.6.0a0
+  - ucrt >=10.0.20348.0
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 33085
+  timestamp: 1796909812425
+- conda: https://conda.anaconda.org/conda-forge/win-64/cuda-nvvm-tools-13.5.79-h6590445_1.conda
+  sha256: d6e5d8467a9a5b9c18c72738c69260e0f57a2b54f9efb47dc49b925d67e44edc
+  md5: fb1deeaf43f420f053df2997394c23a1
+  depends:
+  - cuda-version >=13.5,<13.6.0a0
+  - ucrt >=10.0.20348.0
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 48629575
+  timestamp: 1796909816838
+- conda: https://conda.anaconda.org/conda-forge/win-64/icu-79.1-h5112557_0.conda
+  sha256: f5ffc5548ff51e7fb8949eca909b919ff465401f8d8a79f5fec1d11f9d27b832
+  md5: 43d97d03202776ff8cc7019ee3a90179
+  depends:
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35208
+  - ucrt >=10.0.20348.0
+  license: MIT
+  license_family: MIT
+  run_exports:
+    weak:
+    - icu >=79.1,<80.0a0
+  size: 16937940
+  timestamp: 1792691544982
+- conda: https://conda.anaconda.org/conda-forge/win-64/krb5-1.22.5-pl5321h412b070_1.conda
+  sha256: ddb06998b8e0811ccd9cf84d307d7dab8c4cf912276fb670e3a06aa3f4c5d1c2
+  md5: c366a508673b1e0783fd28ce4b212b93
+  depends:
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  - ucrt >=10.0.20348.0
+  - openssl >=4.1.1,<5.0a0
+  license: MIT
+  license_family: MIT
+  run_exports:
+    weak:
+    - krb5 >=1.22.5,<1.23.0a0
+  size: 859957
+  timestamp: 1797807721697
+- conda: https://conda.anaconda.org/conda-forge/win-64/libcurl-8.24.0-hbbc124c_0.conda
+  sha256: f9c3bfd734192f0a85d3e9b44c57223df2c651729c147105790966bc51ad3451
+  md5: f363f0a7c5c4f9f0255801e207e61c3f
+  depends:
+  - krb5 >=1.22.3,<1.23.0a0
+  - libpsl >=0.23.1,<0.24.0a0
+  - libssh2 >=1.11.1,<2.0a0
+  - libzlib >=1.3.2,<2.0a0
+  - ucrt >=10.0.20348.0
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  license: curl
+  license_family: MIT
+  run_exports:
+    weak:
+    - libcurl >=8.24.0,<9.0a0
+  size: 428961
+  timestamp: 1796814137695
+- conda: https://conda.anaconda.org/conda-forge/win-64/libexpat-2.11.0-h5461014_0.conda
+  sha256: 3821f2020adeeb3f9f43d25a160f97f062b75406cc66e651af62620eaeccd53b
+  md5: 43d708327c448e8cf7299a92c7fbe96e
+  constrains:
+  - expat 2.11.0.*
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 76121
+  timestamp: 1795647576641
+- conda: https://conda.anaconda.org/conda-forge/win-64/liblzma-5.8.5-h6590445_0.conda
+  sha256: c8704a72b5f515d1d952fcc0b9ded8c1b525b67443dd3968c7b382aecede0345
+  md5: 6aa73ade8279a17e3dd962f45da03bc5
+  depends:
+  - ucrt >=10.0.20348.0
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  constrains:
+  - xz 5.8.5.*
+  license: 0BSD
+  run_exports:
+    weak:
+    - liblzma >=5.8.5,<6.0a0
+  size: 105727
+  timestamp: 1796411126671
+- conda: https://conda.anaconda.org/conda-forge/win-64/libnvptxcompiler-dev-13.5.79-h57928b3_1.conda
+  sha256: bde5565ac0286a318a7944d236c362f3246a700548c55c6b970ec6f72816a696
+  md5: 5e8f6702038f84498fb91dd9fe7f6d28
+  depends:
+  - cuda-version >=13.5,<13.6.0a0
+  - libnvptxcompiler-dev_win-64 13.5.79 h57928b3_1
+  license: LicenseRef-NVIDIA-End-User-License-Agreement
+  run_exports: {}
+  size: 33086
+  timestamp: 1796909956215
+- conda: https://conda.anaconda.org/conda-forge/win-64/libpsl-0.23.3-h6a2ebfe_0.conda
+  sha256: e8231d56df5c9d273e8518e9e111379eca39f39774c416d7bca18a16e9596787
+  md5: a51fa708435025bde79b75d89f21011f
+  depends:
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  - ucrt >=10.0.20348.0
+  - icu >=79.1,<80.0a0
+  license: MIT
+  license_family: MIT
+  run_exports:
+    weak:
+    - libpsl >=0.23.3,<0.24.0a0
+  size: 73697
+  timestamp: 1797974374607
+- conda: https://conda.anaconda.org/conda-forge/win-64/libssh2-1.11.1-h432faae_3.conda
+  sha256: 385fd9888530f1d7d5ed6c8ba141e470c2cc82e4a64e44bd3caa94e330442a41
+  md5: d1d819b20fe467b6e65ffd61d961c7be
+  depends:
+  - libzlib >=1.3.2,<2.0a0
+  - openssl >=4.1.1,<5.0a0
+  - ucrt >=10.0.20348.0
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  license: BSD-3-Clause
+  license_family: BSD
+  run_exports:
+    weak:
+    - libssh2 >=1.11.1,<2.0a0
+  size: 300649
+  timestamp: 1796413736404
+- conda: https://conda.anaconda.org/conda-forge/win-64/libuv-1.52.1-h6a83c73_1.conda
+  sha256: 0d62467380061cd0fa4b27e579c805a95c7ef55a41ecb067de0c4d2d42490c66
+  md5: 4ccef39545e98553cc900ea557dff085
+  depends:
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35208
+  - ucrt >=10.0.20348.0
+  license: MIT
+  license_family: MIT
+  run_exports:
+    weak:
+    - libuv >=1.52.1,<2.0a0
+  size: 331195
+  timestamp: 1785914602690
+- conda: https://conda.anaconda.org/conda-forge/win-64/libzlib-1.3.2-h6590445_4.conda
+  sha256: 49fabae8c6e54e79121eebd0e627f564c6680ae7b7c8bf8c49a604f3002a8a42
+  md5: 8ac6533c1bc11ffeb68c4d821b2ff8c9
+  depends:
+  - ucrt >=10.0.20348.0
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  constrains:
+  - zlib 1.3.2 *_4
+  license: Zlib
+  license_family: Other
+  run_exports:
+    weak:
+    - libzlib >=1.3.2,<2.0a0
+  size: 58893
+  timestamp: 1796315843908
+- conda: https://conda.anaconda.org/conda-forge/win-64/openssl-4.1.1-hcddeb53_0.conda
+  sha256: a862eae048594707fe783c50b22b22642bdb1986559a9b4beeced6890ba4a127
+  md5: 2cda6bf2629d9399ae7e69c1cef5b7ba
+  depends:
+  - ca-certificates
+  - ucrt >=10.0.20348.0
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  license: Apache-2.0
+  license_family: Apache
+  run_exports:
+    weak:
+    - openssl >=4.1.1,<5.0a0
+  size: 10193715
+  timestamp: 1796199495488
+- conda: https://conda.anaconda.org/conda-forge/win-64/rust-1.100.1-h72017ee_0.conda
+  sha256: 9dda84d6e6279dad757eff9cf9a9de9911ef30353423c4f427be6bd610cfaa92
+  md5: 5d5764a3a5bf9c55bf0f93fd4f75ef3e
+  depends:
+  - rust-std-x86_64-pc-windows-msvc ==1.100.1 h5a2a77e_0
+  license: MIT
+  license_family: MIT
+  run_exports: {}
+  size: 232783371
+  timestamp: 1796262341353
+- conda: https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.28000.0-h57928b3_0.conda
+  sha256: 46c94185993682f9173d51757b10e4d1856b5c32bc9e4fc77f6be5bba9a14e77
+  md5: f7eae9950f06afeeb0c2429efd1722f1
+  constrains:
+  - vc14_runtime >=14.29.30037
+  - vs2015_runtime >=14.29.30037
+  license: LicenseRef-MicrosoftWindowsSDK10
+  run_exports: {}
+  size: 682593
+  timestamp: 1796887487019
+- conda: https://conda.anaconda.org/conda-forge/win-64/vc-14.5-h17caf24_46.conda
+  sha256: 791a1c2304b9bf130e83e9a2bf623271453d4d1ad3add64aeef573cca9664245
+  md5: 27d9610abc5e8d10949e49a1bf44aaaf
+  depends:
+  - vc14_runtime >=14.52.37029
+  license: BSD-3-Clause
+  license_family: BSD
+  run_exports: {}
+  size: 18571
+  timestamp: 1796652449493
+- conda: https://conda.anaconda.org/conda-forge/win-64/vc14_runtime-14.52.37029-h0e191be_46.conda
+  sha256: 8291fefd950b3cab8770327ce3db243bb9c6cbe9a4fb9e635dd260bb2bb514d7
+  md5: ce61e3f8276934f754a24acde106c2e2
+  depends:
+  - vcomp14 ==14.52.37029 h54d7a3b_46
+  - ucrt >=10.0.20348.0
+  constrains:
+  - vs2015_runtime 14.52.37029.* *_46
+  license: LicenseRef-MicrosoftVisualCpp2015-2022Runtime
+  run_exports: {}
+  size: 836967
+  timestamp: 1796652449493
+- conda: https://conda.anaconda.org/conda-forge/win-64/vcomp14-14.52.37029-h54d7a3b_46.conda
+  sha256: a4f93f374563607c7411bd1538e49bcfee42f82fb07bfd7891cb692937aafff8
+  md5: edcb60da10393abf21ec1e0f215615d7
+  depends:
+  - ucrt >=10.0.20348.0
+  constrains:
+  - vs2015_runtime 14.52.37029.* *_46
+  license: LicenseRef-MicrosoftVisualCpp2015-2022Runtime
+  run_exports:
+    strong:
+    - vcomp14 >=14.52.37029
+  size: 167036
+  timestamp: 1796652449493
+- conda: https://conda.anaconda.org/conda-forge/win-64/vs2026_win-64-19.52.37029-h17caf24_46.conda
+  sha256: 8ab08edf73d2f30aabe5dc760974bb5b7d1e73ed0fc8c74631c66afb9fb1cf86
+  md5: cfe59262ff16f4f6d975d6fdb16219f9
+  depends:
+  - vswhere
+  constrains:
+  - vs_win-64 ==2026.2
+  license: BSD-3-Clause
+  license_family: BSD
+  run_exports:
+    strong:
+    - vc >=14.5,<15
+    - vc14_runtime >=14.52.37029
+    - ucrt >=10.0.20348.0
+  size: 25392
+  timestamp: 1796652449493
+- conda: https://conda.anaconda.org/conda-forge/win-64/vs_win-64-2026.2-h17caf24_46.conda
+  sha256: a0e5e029b38c0d5ec6d4a4c1128728f73e645f9d62b9cd56b1af82dd9510b91d
+  md5: 152b21710215036405122535b3cd1732
+  depends:
+  - vs2026_win-64 19.52.37029.*
+  license: BSD-3-Clause
+  license_family: BSD
+  run_exports:
+    strong:
+    - vc >=14.5,<15
+    - vc14_runtime >=14.52.37029
+    - ucrt >=10.0.20348.0
+  size: 18784
+  timestamp: 1796652449493
+- conda: https://conda.anaconda.org/conda-forge/win-64/zstd-1.6.0-h49982e4_0.conda
+  sha256: 695ba7625e42c1daf7d8bc1182ffa323c3792c56bda054bf29a2a4536b40b039
+  md5: 2f901be419f3acb52116ad17469c9682
+  depends:
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35208
+  - ucrt >=10.0.20348.0
+  - libzlib >=1.3.2,<2.0a0
+  license: BSD-3-Clause
+  license_family: BSD
+  run_exports:
+    weak:
+    - zstd >=1.6.0,<1.7.0a0
+  size: 368181
+  timestamp: 1795494307922

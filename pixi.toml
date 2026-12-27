@@ -1,0 +1,32 @@
+# Pixi environment for building TagGUI-rs on Windows with CUDA.
+#
+# Pixi (conda-forge) supplies cmake, the Rust toolchain, the CUDA 13.5
+# compiler and runtime headers, and the Visual Studio 2026 C++ toolchain
+# (vs2026_win-64, vc-14.5) with the UCRT.
+#
+# Not confirmed from pixi: the Visual Studio CUDA integration (the
+# "CUDA 13.5.targets" MSBuild files that the llama.cpp build uses). If the
+# build cannot find them, install the NVIDIA CUDA 13.5 Visual Studio
+# integration on the PC as well.
+#
+# Usage (from the repo root):
+#   pixi run build
+#
+# Status: resolves for win-64 (checked on Linux). The build is not yet
+# verified on Windows.
+
+[workspace]
+name = "taggui-rs"
+channels = ["conda-forge", "nvidia"]
+platforms = ["win-64"]
+
+[dependencies]
+
+[target.win-64.dependencies]
+cmake = ">=4.5.1,<5"
+rust = ">=1.100.1,<1.101"
+cuda-nvcc = "13.5.*"
+cuda-cudart-dev = "13.5.*"
+
+[tasks]
+build = "cargo build --release -p tg-gui --features tg-caption/cuda"
