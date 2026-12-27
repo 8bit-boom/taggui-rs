@@ -137,22 +137,27 @@ pause
 exit /b 0
 
 :find_nvcc
-rem Locate nvcc: PATH first, then the standard CUDA install directories.
-rem Sets NVCC_PATH and CUDA_DIR (the toolkit root).
+rem Locate nvcc. Prefer the newest toolkit in the standard install folder:
+rem MSBuild's CUDA integration builds with the newest installed toolkit, so
+rem CUDA_PATH must name that same one. Mixing an nvcc from one version with
+rem the headers of another (e.g. PATH picking v13.2 while v13.5 compiles)
+rem fails with "CUDA compiler and CUDA toolkit headers are incompatible".
+rem Sets NVCC_PATH and CUDA_DIR (the toolkit root). PATH is only a fallback.
 set "NVCC_PATH="
 set "CUDA_DIR="
+for /d %%D in ("C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v*") do (
+    if exist "%%D\bin\nvcc.exe" (
+        set "NVCC_PATH=%%D\bin\nvcc.exe"
+        set "CUDA_DIR=%%D"
+    )
+)
+if defined NVCC_PATH exit /b 0
 where nvcc >nul 2>nul
 if %errorlevel% equ 0 (
     for /f "delims=" %%P in ('where nvcc') do (
         set "NVCC_PATH=%%P"
         for %%D in ("%%P\..\..") do set "CUDA_DIR=%%~fD"
         goto :find_nvcc_done
-    )
-)
-for /d %%D in ("C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v*") do (
-    if exist "%%D\bin\nvcc.exe" (
-        set "NVCC_PATH=%%D\bin\nvcc.exe"
-        set "CUDA_DIR=%%D"
     )
 )
 :find_nvcc_done
