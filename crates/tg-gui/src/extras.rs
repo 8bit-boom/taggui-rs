@@ -209,8 +209,15 @@ pub fn extras_panel(
         .resizable(true)
         .show(ctx, |ui| {
             let stats = stats::compute(&app.images, 8);
+            let mut subfolders_changed = false;
             ui.horizontal_wrapped(|ui| {
                 ui.heading("Dataset");
+                subfolders_changed |= ui
+                    .checkbox(&mut app.settings.include_subfolders, "Include subfolders")
+                    .on_hover_text(
+                        "List images in subfolders of the opened folder. Hidden folders are skipped.",
+                    )
+                    .changed();
                 ui.label(format!(
                     "{} images - {} tagged, {} untagged - {} tags total \
                      ({:.1}/image), {} unique",
@@ -233,6 +240,10 @@ pub fn extras_panel(
                     ));
                 }
             });
+            if subfolders_changed && app.folder.is_some() {
+                // Rescan so the new setting shows at once; unsaved edits are flushed.
+                app.refresh_folder_images_after_convert();
+            }
             ui.separator();
             let stats_clone = stats.clone();
             // Narrow panels stack the three sections instead of clipping them.
