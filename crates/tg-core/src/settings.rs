@@ -149,6 +149,9 @@ pub struct CaptionSettings {
     pub local_model_path: String,
     pub local_mmproj_path: String,
     pub local_gpu_layers: i32,
+    /// Local models: keep the attention (KV) cache in 8 bits instead of 16,
+    /// which halves its memory.
+    pub local_kv_cache_8bit: bool,
     /// Local vision models with dynamic resolution (Qwen-VL family) scale each
     /// image to between these many image tokens.
     pub image_min_tokens: u32,
@@ -232,6 +235,7 @@ impl Default for CaptionSettings {
             local_model_path: String::new(),
             local_mmproj_path: String::new(),
             local_gpu_layers: 0,
+            local_kv_cache_8bit: false,
             image_min_tokens: 2048,
             image_max_tokens: 4096,
             remote_max_side: 0,

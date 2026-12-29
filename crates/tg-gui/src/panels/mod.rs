@@ -1093,6 +1093,13 @@ fn local_gguf_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
         ui.end_row();
         hint_label(
             ui,
+            "KV cache",
+            "8-bit halves the memory of the model's attention cache, which helps a model fit on the card. It is not a speed-up, and it can change captions slightly.",
+        );
+        ui.checkbox(&mut app.local_kv_cache_8bit, "8-bit (saves GPU memory)");
+        ui.end_row();
+        hint_label(
+            ui,
             "Image tokens (min / max)",
             "Detail the model sees per image. Qwen-VL style models scale each image to between these token counts (about 1000 tokens is 1 megapixel): higher = finer detail but slower and more memory. Fixed-resolution models (JoyCaption, LLaVA) ignore this.",
         );

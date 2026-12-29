@@ -210,6 +210,7 @@ pub fn spawn_caption_run(
                     Some(PathBuf::from(mmproj))
                 },
                 n_gpu_layers: settings.local_gpu_layers,
+                kv_cache_8bit: settings.local_kv_cache_8bit,
                 image_min_tokens: settings.image_min_tokens,
                 image_max_tokens: settings.image_max_tokens,
                 n_ctx: 4096,

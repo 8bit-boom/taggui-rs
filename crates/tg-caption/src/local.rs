@@ -76,6 +76,8 @@ pub struct LocalModelConfig {
     /// Layers to offload to the GPU: `0` = CPU only, large values (e.g.
     /// 999) = everything, for CUDA/Vulkan builds.
     pub n_gpu_layers: i32,
+    /// Keep the KV cache in 8 bits (Q8_0) instead of 16.
+    pub kv_cache_8bit: bool,
     pub n_ctx: u32,
     pub n_threads: u32,
     /// Image-token budget for dynamic-resolution vision models: each image is
@@ -90,6 +92,7 @@ impl Default for LocalModelConfig {
             model_path: PathBuf::new(),
             mmproj_path: None,
             n_gpu_layers: 0,
+            kv_cache_8bit: false,
             n_ctx: 4096,
             n_threads: 0, // 0 = hardware default
             image_min_tokens: 2048,
@@ -599,6 +602,7 @@ struct ModelKey {
     model_path: PathBuf,
     mmproj_path: Option<PathBuf>,
     n_gpu_layers: i32,
+    kv_cache_8bit: bool,
     n_ctx: u32,
     n_threads: u32,
     image_min_tokens: u32,
@@ -611,6 +615,7 @@ impl ModelKey {
             model_path: config.model_path.clone(),
             mmproj_path: config.mmproj_path.clone(),
             n_gpu_layers: config.n_gpu_layers,
+            kv_cache_8bit: config.kv_cache_8bit,
             n_ctx: config.n_ctx,
             n_threads: config.n_threads,
             image_min_tokens: config.image_min_tokens,
@@ -704,6 +709,12 @@ unsafe fn load_model(config: &LocalModelConfig) -> Result<LoadedModel, String> {
     // FlashAttention-2 options. With GPU offload we explicitly request it.
     if config.n_gpu_layers > 0 {
         ctx_params.flash_attn_type = sys::LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    }
+    // A quantized V cache needs Flash Attention: it is requested above with
+    // GPU layers, and llama.cpp's default "auto" turns it on without them.
+    if config.kv_cache_8bit {
+        ctx_params.type_k = sys::GGML_TYPE_Q8_0;
+        ctx_params.type_v = sys::GGML_TYPE_Q8_0;
     }
     if config.n_threads > 0 {
         ctx_params.n_threads = config.n_threads as i32;
