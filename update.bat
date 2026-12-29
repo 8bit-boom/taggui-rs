@@ -62,9 +62,14 @@ for /d %%D in ("C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v*") do (
 if defined BUILD_FEATURES (
     echo [update] GPU build: CUDA toolkit found, building with CUDA.
 ) else (
-    echo [update] No CUDA toolkit found - building CPU-only. ^(Run
-    echo          install.bat on a machine with an NVIDIA GPU to get a
-    echo          CUDA build.^)
+    call :find_vulkan
+    if defined BUILD_FEATURES (
+        echo [update] GPU build: Vulkan SDK found, building with Vulkan.
+    ) else (
+        echo [update] No CUDA toolkit or Vulkan SDK found - building
+        echo          CPU-only. ^(Run install.bat on a machine with a GPU
+        echo          to get a GPU build.^)
+    )
 )
 
 rem MSBuild's CUDA build integration resolves the toolkit directory from
@@ -162,6 +167,24 @@ if %errorlevel% equ 0 (
     )
 )
 :find_nvcc_done
+exit /b 0
+
+:find_vulkan
+rem Use the Vulkan SDK from VULKAN_SDK when it is complete, else the newest
+rem one (last in name order) under C:\VulkanSDK - a session started before
+rem the SDK was installed has no VULKAN_SDK. When found, sets VULKAN_SDK,
+rem adds its Bin folder (glslc) to PATH and selects the Vulkan feature.
+set "VULKAN_DIR="
+if defined VULKAN_SDK if exist "%VULKAN_SDK%\Lib\vulkan-1.lib" set "VULKAN_DIR=%VULKAN_SDK%"
+if defined VULKAN_DIR goto :find_vulkan_found
+for /d %%D in ("C:\VulkanSDK\*") do (
+    if exist "%%D\Lib\vulkan-1.lib" set "VULKAN_DIR=%%D"
+)
+if not defined VULKAN_DIR exit /b 0
+:find_vulkan_found
+set "VULKAN_SDK=!VULKAN_DIR!"
+set "PATH=!VULKAN_DIR!\Bin;!PATH!"
+set "BUILD_FEATURES=--features tg-caption/vulkan"
 exit /b 0
 
 :purge_broken_cmake

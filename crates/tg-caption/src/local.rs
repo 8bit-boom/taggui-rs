@@ -40,7 +40,45 @@ pub fn init_backend() {
         sys::llama_log_set(Some(native_log), std::ptr::null_mut());
         sys::mtmd_log_set(Some(native_log), std::ptr::null_mut());
         sys::llama_backend_init();
+        // Which CPU/GPU features are compiled in (e.g. AVX2).
+        let info = sys::llama_print_system_info();
+        if !info.is_null() {
+            let info = std::ffi::CStr::from_ptr(info).to_string_lossy();
+            tracing::info!(info = %info.trim(), "llama.cpp system info");
+        }
     });
+}
+
+/// Threads for CPU work on a machine with `logical` processors: half of them
+/// (about one per physical core), but at least 4 where there are that many.
+fn auto_threads(logical: usize) -> usize {
+    (logical / 2).max(4).min(logical.max(1))
+}
+
+/// The thread count to give llama.cpp, or `None` to keep its own default of
+/// 4. An explicit request wins; otherwise the automatic count is used only
+/// when some of the model stays on the CPU (`gpu_layers` of 99 or more, or a
+/// negative value, means everything is offloaded).
+fn effective_threads(requested: u32, gpu_layers: i32, logical: usize) -> Option<i32> {
+    if requested > 0 {
+        Some(requested as i32)
+    } else if (0..99).contains(&gpu_layers) {
+        Some(auto_threads(logical) as i32)
+    } else {
+        None
+    }
+}
+
+/// [`effective_threads`] for this machine and build.
+fn thread_count(requested: u32, gpu_layers: i32) -> Option<i32> {
+    // A CPU-only build ignores the layer setting: everything runs on the CPU.
+    let gpu_layers = if crate::gpu::gpu_supported_build() {
+        gpu_layers
+    } else {
+        0
+    };
+    let logical = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
+    effective_threads(requested, gpu_layers, logical)
 }
 
 /// `ggml_log_callback`: forward one native log line to `tracing`.
@@ -377,6 +415,53 @@ impl VisibleLengthState {
     }
 }
 
+/// Where the time went for one image (logged after each successful one).
+#[derive(Debug, Default)]
+struct ImageTimings {
+    /// Reading and decoding the image file.
+    load_ms: u64,
+    /// Tokenizing the prompt and preprocessing the image.
+    prepare_ms: u64,
+    /// Vision encoder plus prompt evaluation.
+    prompt_ms: u64,
+    /// The sampling loop.
+    generate_ms: u64,
+    prompt_tokens: usize,
+    generated: u32,
+}
+
+/// Throughput for the timing log; 0 when no time was measured.
+fn tokens_per_second(tokens: u64, ms: u64) -> f64 {
+    if ms == 0 {
+        0.0
+    } else {
+        tokens as f64 * 1000.0 / ms as f64
+    }
+}
+
+fn elapsed_ms(since: std::time::Instant) -> u64 {
+    since.elapsed().as_millis() as u64
+}
+
+/// Evaluate prompt tokens in batches of up to `n_batch`; only the last
+/// token's logits are kept.
+///
+/// # Safety
+/// `lctx` must be a valid context and `n_batch` no larger than its batch size.
+unsafe fn decode_prompt(
+    lctx: *mut sys::llama_context,
+    tokens: &mut [sys::llama_token],
+    n_batch: usize,
+) -> Result<(), LocalError> {
+    for chunk in tokens.chunks_mut(n_batch.max(1)) {
+        let batch = sys::llama_batch_get_one(chunk.as_mut_ptr(), chunk.len() as i32);
+        if sys::llama_decode(lctx, batch) != 0 {
+            return Err(LocalError::Eval(-1));
+        }
+    }
+    Ok(())
+}
+
 /// Caption one image with an already-loaded model context (the argument
 /// count mirrors the C API surfaces it wraps).
 ///
@@ -395,11 +480,14 @@ unsafe fn caption_single(
     params: &crate::client::GenerationParams,
     cancel: &AtomicBool,
     n_batch: c_int,
+    timings: &mut ImageTimings,
 ) -> Result<String, LocalError> {
     // Every image is an independent conversation: drop the previous image's
     // KV cache or positions collide and llama_decode fails (code -1).
     sys::llama_memory_clear(sys::llama_get_memory(lctx), true);
+    let started = std::time::Instant::now();
     let (width, height, rgb) = load_rgb(image_path)?;
+    timings.load_ms = elapsed_ms(started);
     let bitmap = sys::mtmd_bitmap_init(width, height, rgb.as_ptr().cast());
     if bitmap.is_null() {
         return Err(LocalError::EmptyImage);
@@ -426,9 +514,9 @@ unsafe fn caption_single(
         let prompt_c = CString::new(full_prompt).map_err(|_| LocalError::Tokenize(0))?;
         let text_len = prompt_c.as_bytes().len();
 
-        let mut n_past: sys::llama_pos = 0;
+        let started = std::time::Instant::now();
         if mtmd.is_null() {
-            // Text-only GGUF: two-pass tokenize, then decode each token.
+            // Text-only GGUF: two-pass tokenize, then decode in batches.
             let needed = sys::llama_tokenize(
                 vocab,
                 prompt_c.as_ptr(),
@@ -456,14 +544,12 @@ unsafe fn caption_single(
                 return Err(LocalError::Tokenize(written));
             }
             tokens.truncate(written as usize);
-            for token in tokens {
-                let mut token = token;
-                let batch = sys::llama_batch_get_one(&mut token, 1);
-                if sys::llama_decode(lctx, batch) != 0 {
-                    return Err(LocalError::Eval(-1));
-                }
-                n_past += 1;
-            }
+            timings.prepare_ms = elapsed_ms(started);
+            timings.prompt_tokens = tokens.len();
+            let started = std::time::Instant::now();
+            decode_prompt(lctx, &mut tokens, sys::llama_n_batch(lctx) as usize)?;
+            sys::llama_synchronize(lctx);
+            timings.prompt_ms = elapsed_ms(started);
         } else {
             let input_text = sys::mtmd_input_text {
                 text: prompt_c.as_ptr(),
@@ -483,12 +569,15 @@ unsafe fn caption_single(
                 sys::mtmd_input_chunks_free(chunks);
                 return Err(LocalError::Tokenize(code));
             }
+            timings.prepare_ms = elapsed_ms(started);
+            timings.prompt_tokens = sys::mtmd_helper_get_n_tokens(chunks);
+            let started = std::time::Instant::now();
             let mut new_n_past: sys::llama_pos = 0;
             let code = sys::mtmd_helper_eval_chunks(
                 mtmd,
                 lctx,
                 chunks,
-                n_past,
+                0,
                 0,
                 n_batch,
                 true,
@@ -498,8 +587,8 @@ unsafe fn caption_single(
             if code != 0 {
                 return Err(LocalError::Eval(code));
             }
-            n_past = new_n_past;
-            let _ = n_past;
+            sys::llama_synchronize(lctx);
+            timings.prompt_ms = elapsed_ms(started);
         }
 
         // Sampling loop.
@@ -537,6 +626,7 @@ unsafe fn caption_single(
         // reasoning gets its own generous budget.
         let mut visible_state = VisibleLengthState::new(params.max_tokens, params.disable_thinking);
         let mut canceled = false;
+        let started = std::time::Instant::now();
         loop {
             if cancel.load(Ordering::Relaxed) {
                 canceled = true;
@@ -571,9 +661,9 @@ unsafe fn caption_single(
             if sys::llama_decode(lctx, batch) != 0 {
                 break;
             }
-            n_past += 1;
-            let _ = n_past;
         }
+        timings.generate_ms = elapsed_ms(started);
+        timings.generated = generated;
         sys::llama_sampler_free(sampler);
         if canceled {
             // Never hand a half-written caption to the caller.
@@ -716,9 +806,10 @@ unsafe fn load_model(config: &LocalModelConfig) -> Result<LoadedModel, String> {
         ctx_params.type_k = sys::GGML_TYPE_Q8_0;
         ctx_params.type_v = sys::GGML_TYPE_Q8_0;
     }
-    if config.n_threads > 0 {
-        ctx_params.n_threads = config.n_threads as i32;
-        ctx_params.n_threads_batch = config.n_threads as i32;
+    let threads = thread_count(config.n_threads, config.n_gpu_layers);
+    if let Some(threads) = threads {
+        ctx_params.n_threads = threads;
+        ctx_params.n_threads_batch = threads;
     }
     let lctx = sys::llama_init_from_model(model, ctx_params);
     if lctx.is_null() {
@@ -735,6 +826,9 @@ unsafe fn load_model(config: &LocalModelConfig) -> Result<LoadedModel, String> {
             let mut mtmd_params = sys::mtmd_context_params_default();
             mtmd_params.print_timings = false;
             mtmd_params.use_gpu = config.n_gpu_layers > 0;
+            if let Some(threads) = threads {
+                mtmd_params.n_threads = threads;
+            }
             // Bound the image token count (Qwen-VL recommends >= 1024
             // for accuracy) so one big photo cannot overflow the context.
             let image_max = config.image_max_tokens.max(64);
@@ -822,6 +916,7 @@ pub fn run_local_captioning(
         for (index, image_path) in jobs {
             tracing::debug!(image = %image_path.display(), "local captioning: image start");
             let started = std::time::Instant::now();
+            let mut timings = ImageTimings::default();
             let (caption, error) = match caption_single(
                 loaded.model,
                 vocab,
@@ -832,8 +927,25 @@ pub fn run_local_captioning(
                 params,
                 cancel,
                 loaded.n_batch,
+                &mut timings,
             ) {
-                Ok(caption) => (Some(caption), None),
+                Ok(caption) => {
+                    tracing::info!(
+                        image = %image_path.display(),
+                        load_ms = timings.load_ms,
+                        prepare_ms = timings.prepare_ms,
+                        prompt_ms = timings.prompt_ms,
+                        generate_ms = timings.generate_ms,
+                        prompt_tokens = timings.prompt_tokens,
+                        generated = timings.generated,
+                        prompt_tokens_per_s =
+                            tokens_per_second(timings.prompt_tokens as u64, timings.prompt_ms),
+                        generate_tokens_per_s =
+                            tokens_per_second(timings.generated.into(), timings.generate_ms),
+                        "local captioning: image timings"
+                    );
+                    (Some(caption), None)
+                }
                 // Not reported: the image stays to be done.
                 Err(LocalError::Canceled) => break,
                 Err(error) => (None, Some(error.to_string())),
@@ -886,6 +998,10 @@ pub fn chat_local(
         ctx_params.n_ctx = n_ctx;
         ctx_params.n_batch = 512;
         ctx_params.n_ubatch = 512;
+        if let Some(threads) = thread_count(0, n_gpu_layers) {
+            ctx_params.n_threads = threads;
+            ctx_params.n_threads_batch = threads;
+        }
         if n_gpu_layers > 0 {
             ctx_params.flash_attn_type = sys::LLAMA_FLASH_ATTN_TYPE_ENABLED;
         }
@@ -926,16 +1042,7 @@ pub fn chat_local(
                 return Err(LocalError::Tokenize(written));
             }
             tokens.truncate(written as usize);
-            let mut n_past: sys::llama_pos = 0;
-            for token in tokens {
-                let mut token = token;
-                let batch = sys::llama_batch_get_one(&mut token, 1);
-                if sys::llama_decode(lctx, batch) != 0 {
-                    return Err(LocalError::Eval(-1));
-                }
-                n_past += 1;
-            }
-            let _ = n_past;
+            decode_prompt(lctx, &mut tokens, sys::llama_n_batch(lctx) as usize)?;
             let chain_params = sys::llama_sampler_chain_default_params();
             let sampler = sys::llama_sampler_chain_init(chain_params);
             sys::llama_sampler_chain_add(sampler, sys::llama_sampler_init_greedy());
@@ -1136,6 +1243,33 @@ mod stream_tests {
 }
 
 #[cfg(test)]
+mod speed_tests {
+    use super::*;
+
+    #[test]
+    fn tokens_per_second_handles_zero_time() {
+        assert_eq!(tokens_per_second(10, 0), 0.0);
+        assert_eq!(tokens_per_second(50, 2000), 25.0);
+    }
+
+    #[test]
+    fn auto_threads_is_half_the_processors_but_at_least_four() {
+        for (logical, threads) in [(1, 1), (4, 4), (8, 4), (16, 8), (32, 16)] {
+            assert_eq!(auto_threads(logical), threads, "{logical} processors");
+        }
+    }
+
+    #[test]
+    fn threads_are_only_chosen_when_the_cpu_does_work() {
+        assert_eq!(effective_threads(3, 999, 16), Some(3));
+        assert_eq!(effective_threads(0, 20, 16), Some(8));
+        assert_eq!(effective_threads(0, 0, 16), Some(8));
+        assert_eq!(effective_threads(0, 999, 16), None);
+        assert_eq!(effective_threads(0, -1, 16), None);
+    }
+}
+
+#[cfg(test)]
 mod cache_tests {
     use super::*;
 
@@ -1155,5 +1289,69 @@ mod cache_tests {
     fn releasing_an_empty_cache_is_a_no_op() {
         release_cached_model();
         release_cached_model();
+    }
+}
+
+#[cfg(test)]
+mod smoke_tests {
+    use super::*;
+
+    /// Runs a real model on the CPU. Set TAGGUI_SMOKE_MODEL and
+    /// TAGGUI_SMOKE_MMPROJ to GGUF paths, then
+    /// `cargo test -p tg-caption smoke -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a GGUF model and projector"]
+    fn smoke_captions_and_chats_on_cpu() {
+        let path = |name: &str| {
+            PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} is not set")))
+        };
+        let model_path = path("TAGGUI_SMOKE_MODEL");
+        let dir = tempfile::tempdir().unwrap();
+        let image_path = dir.path().join("smoke.png");
+        image::RgbImage::from_fn(96, 64, |x, y| {
+            image::Rgb([(x * 2) as u8, (y * 3) as u8, 128])
+        })
+        .save(&image_path)
+        .unwrap();
+        let config = LocalModelConfig {
+            model_path: model_path.clone(),
+            mmproj_path: Some(path("TAGGUI_SMOKE_MMPROJ")),
+            ..LocalModelConfig::default()
+        };
+        let params = crate::client::GenerationParams {
+            max_tokens: 24,
+            do_sample: false,
+            temperature: 1.0,
+            top_k: 0,
+            top_p: 1.0,
+            repetition_penalty: 1.0,
+            min_new_tokens: 1,
+            disable_thinking: true,
+            keep_thinking: false,
+            image_max_side: 0,
+            max_retries: 0,
+        };
+        let cancel = AtomicBool::new(false);
+        let mut captions = Vec::new();
+        run_local_captioning(
+            vec![(0, image_path.clone()), (1, image_path)],
+            &config,
+            &|_| "Describe this image.".to_owned(),
+            &params,
+            &cancel,
+            false,
+            |progress| {
+                assert_eq!(progress.error, None);
+                captions.push(progress.caption.expect("a caption"));
+            },
+        );
+        eprintln!("captions: {captions:?}");
+        assert_eq!(captions.len(), 2);
+        assert_eq!(captions[0], captions[1]);
+
+        // Longer than one 512-token batch.
+        let prompt = "the cat sat on the mat. ".repeat(120);
+        let reply = chat_local(&model_path, 0, 4096, &prompt, 16).unwrap();
+        eprintln!("reply: {reply:?}");
     }
 }

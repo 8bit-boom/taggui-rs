@@ -201,7 +201,10 @@ fn start_candidate_run(app: &mut TagGuiApp) {
         cancel,
         sender,
     ) {
-        Ok(started) => state.workers = started.workers,
+        Ok(started) => {
+            state.console.extend(started.log_lines);
+            state.workers = started.workers;
+        }
         Err(message) => {
             state.console.push(message);
             state.running = false;

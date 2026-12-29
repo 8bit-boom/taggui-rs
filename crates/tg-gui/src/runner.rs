@@ -13,7 +13,8 @@ use std::thread::JoinHandle;
 
 use tg_caption::client::{caption_image_with_retry, EndpointConfig, GenerationParams};
 use tg_caption::local::{self, LocalModelConfig};
-use tg_caption::wd_tagger::WdTaggerSettings;
+use tg_caption::prefetch::run_prefetched;
+use tg_caption::wd_tagger::{preprocess_image, WdTaggerSettings};
 use tg_core::postprocess::{validate_caption, PostProcess};
 use tg_core::prompt_vars::StepOutput;
 use tg_core::settings::CaptionSettings;
@@ -40,6 +41,15 @@ pub struct RunStart {
     pub workers: Vec<JoinHandle<()>>,
     /// Lines the caller should log (resolved model name, ...).
     pub log_lines: Vec<String>,
+}
+
+/// A warning for a local-model run that will stay on the CPU although this
+/// build could use a GPU.
+fn cpu_run_notice(gpu_build: bool, gpu_layers: i32) -> Option<&'static str> {
+    (gpu_build && gpu_layers == 0).then_some(
+        "GPU layers is 0, so this model runs on the CPU, which is much slower. \
+         Set GPU layers to 999 to use the GPU.",
+    )
 }
 
 /// Spawn the worker threads for one run. Validation failures that Python
@@ -222,6 +232,13 @@ pub fn spawn_caption_run(
             let keep_thinking = params.keep_thinking && !params.disable_thinking;
             let keep_models_loaded = options.keep_models_loaded;
             tg_caption::wd_tagger::release_cached_tagger();
+            log_lines.extend(
+                cpu_run_notice(
+                    tg_caption::gpu::gpu_supported_build(),
+                    settings.local_gpu_layers,
+                )
+                .map(str::to_owned),
+            );
             let paths_for_result = paths.clone();
             vec![std::thread::spawn(move || {
                 if let Some((repo, file, dir)) = projector_download {
@@ -317,30 +334,40 @@ pub fn spawn_caption_run(
                     Path::new(&model_path),
                     keep_models_loaded,
                     |tagger| {
-                        for (index, path) in targets {
-                            if cancel.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            let started = std::time::Instant::now();
-                            let (caption, error) = match tagger.generate_tags(&path, &wd_settings) {
-                                Ok(tags) => (
-                                    Some(
-                                        tags.iter()
-                                            .map(|(tag, _)| tag.as_str())
-                                            .collect::<Vec<&str>>()
-                                            .join(&separator),
+                        let input_dimension = tagger.input_dimension();
+                        // Time per image is measured between results, since
+                        // the images are prepared ahead on a second thread.
+                        let mut previous = std::time::Instant::now();
+                        run_prefetched(
+                            targets,
+                            2,
+                            &cancel,
+                            |(_, path)| preprocess_image(path, input_dimension),
+                            |(index, _), input| {
+                                let tags = input
+                                    .and_then(|input| tagger.tags_from_input(input, &wd_settings));
+                                let (caption, error) = match tags {
+                                    Ok(tags) => (
+                                        Some(
+                                            tags.iter()
+                                                .map(|(tag, _)| tag.as_str())
+                                                .collect::<Vec<&str>>()
+                                                .join(&separator),
+                                        ),
+                                        None,
                                     ),
-                                    None,
-                                ),
-                                Err(error) => (None, Some(error.to_string())),
-                            };
-                            let _ = sender.send(CaptionResult {
-                                index,
-                                caption,
-                                error,
-                                elapsed_seconds: started.elapsed().as_secs_f64(),
-                            });
-                        }
+                                    Err(error) => (None, Some(error.to_string())),
+                                };
+                                let elapsed_seconds = previous.elapsed().as_secs_f64();
+                                previous = std::time::Instant::now();
+                                let _ = sender.send(CaptionResult {
+                                    index,
+                                    caption,
+                                    error,
+                                    elapsed_seconds,
+                                });
+                            },
+                        );
                     },
                 );
                 if let Err(error) = outcome {
@@ -436,6 +463,14 @@ pub fn spawn_caption_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_notice_only_for_a_gpu_build_with_no_layers() {
+        assert!(cpu_run_notice(true, 0).is_some_and(|line| line.contains("999")));
+        assert_eq!(cpu_run_notice(true, 999), None);
+        assert_eq!(cpu_run_notice(true, 20), None);
+        assert_eq!(cpu_run_notice(false, 0), None);
+    }
 
     #[test]
     fn caption_that_cleans_up_to_nothing_is_a_failure() {

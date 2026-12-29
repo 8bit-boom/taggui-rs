@@ -292,6 +292,16 @@ impl WdTagger {
         settings: &WdTaggerSettings,
     ) -> Result<Vec<(String, f32)>, WdTaggerError> {
         let input = preprocess_image(image_path, self.input_dimension)?;
+        self.tags_from_input(input, settings)
+    }
+
+    /// The inference half of [`Self::generate_tags`], for an image already
+    /// prepared with [`preprocess_image`] at [`Self::input_dimension`].
+    pub fn tags_from_input(
+        &mut self,
+        input: Array4<f32>,
+        settings: &WdTaggerSettings,
+    ) -> Result<Vec<(String, f32)>, WdTaggerError> {
         let array = ort::value::Tensor::from_array(input)
             .map_err(|source| WdTaggerError::Inference(source.to_string()))?;
         let outputs = self

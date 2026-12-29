@@ -525,24 +525,24 @@ impl TagGuiApp {
     }
 
     /// Detect GPUs once at startup and auto-configure local-model
-    /// settings: with a CUDA build and an NVIDIA GPU present, offload
-    /// everything; otherwise warn about mismatches.
+    /// settings: with a GPU this build can use, offload everything;
+    /// otherwise warn about mismatches.
     pub fn setup_gpu(&mut self) {
         self.gpus = tg_caption::gpu::detect_gpus();
         let build_backend = tg_caption::gpu::gpu_backend();
         let has_nvidia = self.gpus.iter().any(|gpu| gpu.is_nvidia);
-        if has_nvidia && build_backend == "cuda" {
-            self.local_gpu_layers = 999;
+        if let Some(layers) = default_gpu_layers(build_backend, has_nvidia, !self.gpus.is_empty()) {
+            self.local_gpu_layers = layers;
             let names = self
                 .gpus
                 .iter()
-                .filter(|gpu| gpu.is_nvidia)
+                .filter(|gpu| build_backend == "vulkan" || gpu.is_nvidia)
                 .map(|gpu| gpu.name.clone())
                 .collect::<Vec<_>>()
                 .join(", ");
             self.log(format!(
                 "GPU detected ({names}): local GGUF models will offload \
-                 all layers to it. Build: CUDA."
+                 all layers to it. Build: {build_backend}."
             ));
         } else if has_nvidia {
             self.log(format!(
@@ -551,21 +551,12 @@ impl TagGuiApp {
                  with CUDA for fast local captioning."
             ));
         } else if !self.gpus.is_empty() {
-            if build_backend == "vulkan" {
-                self.local_gpu_layers = 999;
-                self.log(
-                    "GPU detected: local GGUF models will use Vulkan. \
-                     Build: vulkan."
-                        .to_string(),
-                );
-            } else {
-                let name = &self.gpus[0].name;
-                self.log(format!(
-                    "Display adapter detected ({name}) - no NVIDIA CUDA \
-                     path. Local GGUF models will run on CPU; a Vulkan \
-                     build could use this GPU."
-                ));
-            }
+            let name = &self.gpus[0].name;
+            self.log(format!(
+                "Display adapter detected ({name}) - no NVIDIA CUDA \
+                 path. Local GGUF models will run on CPU; a Vulkan \
+                 build could use this GPU."
+            ));
         } else {
             self.log(format!(
                 "No GPU detected - local GGUF models will run on CPU \
@@ -1403,6 +1394,16 @@ impl TagGuiApp {
     }
 }
 
+/// GPU layers to start with: everything when this build can use a detected
+/// GPU, `None` to leave the setting alone.
+fn default_gpu_layers(backend: &str, has_nvidia: bool, any_gpu: bool) -> Option<i32> {
+    match backend {
+        "cuda" if has_nvidia => Some(999),
+        "vulkan" if any_gpu => Some(999),
+        _ => None,
+    }
+}
+
 /// Whether global single-key shortcuts (arrows, Ctrl+Z/Y, Alt+digit) may
 /// fire. They must not fire while a text field is taking keyboard input.
 /// Whether to flash the taskbar / bounce the dock icon when a run finishes.
@@ -1605,3 +1606,28 @@ mod selection_tests;
 
 #[cfg(test)]
 mod attention_tests;
+
+#[cfg(test)]
+mod gpu_default_tests {
+    use super::default_gpu_layers;
+
+    #[test]
+    fn layers_are_offloaded_only_when_the_build_can_use_the_gpu() {
+        for (backend, has_nvidia, any_gpu, expected) in [
+            ("cuda", true, true, Some(999)),
+            ("cuda", false, true, None),
+            ("cuda", false, false, None),
+            ("vulkan", true, true, Some(999)),
+            ("vulkan", false, true, Some(999)),
+            ("vulkan", false, false, None),
+            ("cpu", true, true, None),
+            ("cpu", false, true, None),
+        ] {
+            assert_eq!(
+                default_gpu_layers(backend, has_nvidia, any_gpu),
+                expected,
+                "{backend}, NVIDIA {has_nvidia}, any GPU {any_gpu}"
+            );
+        }
+    }
+}

@@ -349,6 +349,8 @@ Fill in:
   from the catalog, the projector is selected for you; JoyCaption's projector
   is downloaded automatically if it is missing.
 * **GPU layers**: `0` is CPU only; `999` puts everything that fits on the GPU.
+  A build with GPU support warns in the console when a run starts with `0`,
+  because the CPU is much slower.
 * **Image tokens (min / max)**: how much detail the model gets from each image.
   Dynamic-resolution models (Qwen2.5-VL, Qwen3-VL, Qwen3.8) scale every image
   to between these token counts; about 1000 tokens is roughly one megapixel.
@@ -760,6 +762,14 @@ and the last log lines if the app is killed without a chance to write.
 When you report a problem, attach the newest `taggui.<date>.log` and
 `crash.log`. For more detail set the environment variable `TAGGUI_LOG=debug`
 before starting.
+
+With the local GGUF engine, the log has one "image timings" line per captioned
+image: milliseconds spent loading the file, preparing (tokenizing and image
+preprocessing), evaluating the prompt (including the vision encoder) and
+generating, with token counts and tokens per second. At startup of the engine
+it also lists the CPU and GPU features llama.cpp was built with (look for
+`AVX2`). To include llama.cpp's own detailed messages, set
+`TAGGUI_LOG=info,llama=debug`.
 
 ## 20. Troubleshooting
 

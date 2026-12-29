@@ -554,7 +554,13 @@ fn start_step(app: &mut TagGuiApp) {
         cancel,
         sender,
     ) {
-        Ok(started) => state.workers = started.workers,
+        Ok(started) => {
+            let number = state.step_index + 1;
+            for line in started.log_lines {
+                state.console.push(format!("[Step {number}] {line}"));
+            }
+            state.workers = started.workers;
+        }
         Err(message) => {
             let number = state.step_index + 1;
             state.console.push(format!("[Step {number}] {message}"));

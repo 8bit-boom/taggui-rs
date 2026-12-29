@@ -193,15 +193,25 @@ powershell -NoProfile -Command "if (Get-CimInstance Win32_VideoController | Wher
 if %errorlevel% equ 0 (
     echo [gpu] Non-NVIDIA GPU detected ^(AMD/Intel^). Vulkan gives GPU
     echo        acceleration for local captioning on these cards.
+    call :find_vulkan
+    if defined BUILD_FEATURES (
+        echo [gpu] Vulkan SDK found - building with Vulkan support.
+        goto :gpu_done
+    )
     where winget >nul 2>nul
     if %errorlevel% equ 0 (
         choice /C YN /M "Install the Vulkan SDK now"
         if !errorlevel! equ 1 (
             echo [gpu] Installing the Vulkan SDK via winget...
             winget install --id KhronosGroup.VulkanSDK -e --accept-source-agreements --accept-package-agreements
-            set "BUILD_FEATURES=--features tg-caption/vulkan"
-            echo [gpu] Vulkan SDK installed - building with Vulkan support.
-            goto :gpu_done
+            call :find_vulkan
+            if defined BUILD_FEATURES (
+                echo [gpu] Vulkan SDK installed - building with Vulkan support.
+                goto :gpu_done
+            )
+            echo [gpu] The Vulkan SDK is not visible to this session. Open a
+            echo        NEW terminal and run install.bat again to get a
+            echo        Vulkan build; continuing CPU-only.
         )
     ) else (
         echo [gpu] winget not available - install the Vulkan SDK from
@@ -338,15 +348,6 @@ if not defined CUDA_DIR (
     )
 )
 :find_nvcc_done
-    )
-)
-for /d %%D in ("C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v*") do (
-    if exist "%%D\bin\nvcc.exe" (
-        set "NVCC_PATH=%%D\bin\nvcc.exe"
-        set "CUDA_DIR=%%D"
-    )
-)
-:find_nvcc_done
 if defined CUDA_DIR (
     set "CUDA_PATH=!CUDA_DIR!"
     for %%V in ("!CUDA_DIR!") do set "CUDA_FOLDER=%%~nxV"
@@ -368,6 +369,24 @@ if defined CUDA_DIR (
         echo [gpu] Repaired the CUDA registry InstallDir entry.
     )
 )
+exit /b 0
+
+:find_vulkan
+rem Use the Vulkan SDK from VULKAN_SDK when it is complete, else the newest
+rem one (last in name order) under C:\VulkanSDK - a session started before
+rem the SDK was installed has no VULKAN_SDK. When found, sets VULKAN_SDK,
+rem adds its Bin folder (glslc) to PATH and selects the Vulkan feature.
+set "VULKAN_DIR="
+if defined VULKAN_SDK if exist "%VULKAN_SDK%\Lib\vulkan-1.lib" set "VULKAN_DIR=%VULKAN_SDK%"
+if defined VULKAN_DIR goto :find_vulkan_found
+for /d %%D in ("C:\VulkanSDK\*") do (
+    if exist "%%D\Lib\vulkan-1.lib" set "VULKAN_DIR=%%D"
+)
+if not defined VULKAN_DIR exit /b 0
+:find_vulkan_found
+set "VULKAN_SDK=!VULKAN_DIR!"
+set "PATH=!VULKAN_DIR!\Bin;!PATH!"
+set "BUILD_FEATURES=--features tg-caption/vulkan"
 exit /b 0
 
 :purge_broken_cmake
