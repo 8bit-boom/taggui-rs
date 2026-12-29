@@ -11,19 +11,23 @@
 //! this GUI has a single selection, so the chain runs over the visible
 //! (filter-passing) images captured when the run starts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use tg_core::chainresume::{ChainResume, SavedImage, SavedOutput};
 use tg_core::prompt_vars::StepOutput;
 use tg_core::settings::{CaptionSettings, InputTrust};
 use tg_core::tags::CaptionPosition;
 
 use crate::app::{CaptionResult, TagGuiApp};
 use crate::presets::pluralize;
+
+/// Smallest gap between two writes of the resume point while results arrive.
+const RESUME_SAVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct ChainState {
@@ -56,6 +60,16 @@ pub struct ChainState {
     step_done: usize,
     pub confirm_continue: bool,
     pub console: Vec<String>,
+    /// Folder of the current run; `None` when it cannot be resumed.
+    run_folder: Option<PathBuf>,
+    /// Images the current step has captioned.
+    step_completed: HashSet<PathBuf>,
+    /// The stopped or interrupted run that "Continue Chain" picks up.
+    pub resume: Option<ChainResume>,
+    resume_loaded: bool,
+    resume_saved_at: Option<std::time::Instant>,
+    /// Where the resume point is kept (`None` = beside `config.toml`).
+    resume_path: Option<PathBuf>,
 }
 
 impl ChainState {
@@ -117,7 +131,181 @@ impl ChainState {
         tg_caption::wd_tagger::release_cached_tagger();
         self.running = false;
         self.canceling = false;
+        self.confirm_continue = false;
     }
+
+    fn resume_file(&self) -> PathBuf {
+        self.resume_path.clone().unwrap_or_else(|| {
+            tg_core::settings::default_config_path().with_file_name(tg_core::chainresume::FILE_NAME)
+        })
+    }
+
+    /// Read the resume point left by an earlier session, once.
+    fn load_resume(&mut self) {
+        if !self.resume_loaded {
+            self.resume_loaded = true;
+            if !self.running {
+                self.resume = ChainResume::load(&self.resume_file());
+            }
+        }
+    }
+
+    /// Record where the run stands, in memory and on disk.
+    fn save_resume(&mut self) {
+        let Some(folder) = self.run_folder.clone() else {
+            return;
+        };
+        let images = self
+            .targets
+            .iter()
+            .map(|(_, path)| SavedImage {
+                path: path.clone(),
+                done: self.step_completed.contains(path),
+                outputs: self
+                    .step_outputs
+                    .get(path)
+                    .into_iter()
+                    .flatten()
+                    .map(|output| SavedOutput {
+                        label: output.label.clone(),
+                        text: output.text.clone(),
+                        is_tags: output.is_tags,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let resume = ChainResume {
+            folder,
+            step_index: self.step_index,
+            steps: self.steps.clone(),
+            images,
+        };
+        self.resume_saved_at = Some(std::time::Instant::now());
+        if let Err(error) = resume.save(&self.resume_file()) {
+            tracing::warn!(%error, "could not save the model chain resume point");
+        }
+        self.resume = Some(resume);
+    }
+
+    fn clear_resume(&mut self) {
+        self.resume = None;
+        self.run_folder = None;
+        if let Err(error) = ChainResume::clear(&self.resume_file()) {
+            tracing::warn!(%error, "could not remove the model chain resume point");
+        }
+    }
+}
+
+/// Stop the running chain and keep a resume point. Only results that have
+/// already arrived are kept: a model stopped mid-image returns a cut-off
+/// caption, so that image is done again on continue.
+pub fn stop_run(app: &mut TagGuiApp) {
+    if !app.chain.running {
+        return;
+    }
+    drain_results(app);
+    app.chain.cancel.store(true, Ordering::Relaxed);
+    app.chain.save_resume();
+    app.chain.finish_run();
+}
+
+/// True when there is a stopped run for the folder that is open now.
+pub fn can_continue(app: &TagGuiApp) -> bool {
+    !app.chain.running
+        && app
+            .chain
+            .resume
+            .as_ref()
+            .is_some_and(|resume| Some(&resume.folder) == app.folder.as_ref())
+}
+
+/// Carry on a stopped run: its saved steps, the images the current step has
+/// not captioned yet, and the captions of the finished steps.
+pub fn continue_run(app: &mut TagGuiApp) {
+    if !can_continue(app) {
+        return;
+    }
+    let Some(resume) = app.chain.resume.clone() else {
+        return;
+    };
+    let indices: HashMap<&Path, usize> = app
+        .images
+        .iter()
+        .enumerate()
+        .map(|(index, image)| (image.path.as_path(), index))
+        .collect();
+    let mut targets = Vec::new();
+    let mut completed = HashSet::new();
+    let mut step_outputs = HashMap::new();
+    let mut missing = 0;
+    for image in &resume.images {
+        let Some(&index) = indices.get(image.path.as_path()) else {
+            missing += 1;
+            continue;
+        };
+        targets.push((index, image.path.clone()));
+        if image.done {
+            completed.insert(image.path.clone());
+        }
+        let outputs: Vec<StepOutput> = image
+            .outputs
+            .iter()
+            .map(|output| StepOutput {
+                label: output.label.clone(),
+                text: output.text.clone(),
+                is_tags: output.is_tags,
+            })
+            .collect();
+        step_outputs.insert(image.path.clone(), outputs);
+    }
+    if targets.is_empty() {
+        app.log("Cannot continue the chain: none of its images are in the list.");
+        return;
+    }
+    let mut step_index = resume.step_index;
+    // Stopped just as a step finished: go straight to the next one.
+    if completed.len() == targets.len() {
+        step_index += 1;
+        completed.clear();
+    }
+    if step_index >= resume.steps.len() {
+        app.chain.clear_resume();
+        app.log("The model chain had already finished.");
+        return;
+    }
+    let state = &mut app.chain;
+    state.steps = resume.steps;
+    state.selected_step = None;
+    state.targets = targets;
+    state.step_completed = completed;
+    state.step_outputs = step_outputs;
+    state.step_index = step_index;
+    state.run_folder = Some(resume.folder);
+    state.cancel = Arc::new(AtomicBool::new(false));
+    state.running = true;
+    state
+        .console
+        .push(format!("Continuing from step {}.", step_index + 1));
+    if missing > 0 {
+        app.log(format!(
+            "Model chain: {missing} of its images are no longer in the list and are skipped."
+        ));
+    }
+    start_step(app);
+}
+
+/// Move on after a step that failed for every image ("Yes" in the dialog).
+fn skip_failed_step(app: &mut TagGuiApp) {
+    app.chain.finish_run();
+    if app.chain.step_index + 1 >= app.chain.steps.len() {
+        app.chain.clear_resume();
+        app.log("Model chain finished.");
+        return;
+    }
+    app.chain.running = true;
+    app.chain.step_index += 1;
+    app.chain.step_completed.clear();
+    start_step(app);
 }
 
 /// One list entry: `{n}. {model} ({position}) - "{prompt...}"` with the
@@ -291,7 +479,12 @@ pub fn begin_run(app: &mut TagGuiApp) {
         let target_indices: Vec<usize> = targets.iter().map(|(index, _)| *index).collect();
         app.backup_captions_before_run(&target_indices);
     }
+    let folder = app.folder.clone();
     let state = &mut app.chain;
+    // A new run replaces any stopped one.
+    state.clear_resume();
+    state.run_folder = folder;
+    state.step_completed.clear();
     state.targets = targets;
     state.step_index = 0;
     state.step_outputs.clear();
@@ -310,7 +503,15 @@ fn start_step(app: &mut TagGuiApp) {
     let applies = CaptionPosition::from_str_opt(&step.caption_position)
         .map(|position| position != CaptionPosition::DoNotAdd)
         .unwrap_or(true);
-    let image_count = app.chain.targets.len();
+    // A continued step only runs the images it has not captioned yet.
+    let targets: Vec<(usize, PathBuf)> = app
+        .chain
+        .targets
+        .iter()
+        .filter(|(_, path)| !app.chain.step_completed.contains(path))
+        .cloned()
+        .collect();
+    let image_count = targets.len();
     if applies {
         app.push_undo();
         app.undo_grouped = true;
@@ -321,14 +522,13 @@ fn start_step(app: &mut TagGuiApp) {
         ));
     }
     let settings = step;
-    let targets = app.chain.targets.clone();
     let cancel = app.chain.cancel.clone();
     let separator = app.settings.effective_tag_separator();
     let (sender, receiver) = mpsc::channel();
     let state = &mut app.chain;
     // Every image now has an output slot for each finished step, so an
     // image that failed earlier still lines up with the step numbers.
-    for (_, path) in &targets {
+    for (_, path) in &state.targets {
         pad_to_step(
             state.step_outputs.entry(path.clone()).or_default(),
             state.step_index,
@@ -338,8 +538,9 @@ fn start_step(app: &mut TagGuiApp) {
     state.receiver = Some(receiver);
     state.workers.clear();
     state.step_failed = 0;
-    state.step_done = 0;
-    state.step_total = targets.len();
+    state.step_total = state.targets.len();
+    state.step_done = state.step_total - targets.len();
+    state.save_resume();
     match crate::runner::spawn_caption_run(
         crate::runner::RunOptions {
             settings: &settings,
@@ -362,15 +563,8 @@ fn start_step(app: &mut TagGuiApp) {
     }
 }
 
-fn poll(app: &mut TagGuiApp) {
-    // Any end of a chain run (finish, cancel, failure) lands here on a later
-    // frame; a normal captioning run owns the flag itself, so leave it alone.
-    if !app.chain.running && !app.caption_running {
-        app.undo_grouped = false;
-    }
-    if !app.chain.running {
-        return;
-    }
+/// Apply the results that have arrived; true when there were any.
+fn drain_results(app: &mut TagGuiApp) -> bool {
     let receiver = app.chain.receiver.take();
     if let Some(receiver) = receiver {
         let mut results = Vec::new();
@@ -378,6 +572,7 @@ fn poll(app: &mut TagGuiApp) {
             results.push(result);
         }
         app.chain.receiver = Some(receiver);
+        let any = !results.is_empty();
         for result in results {
             app.chain.step_done += 1;
             let number = app.chain.step_index + 1;
@@ -416,6 +611,9 @@ fn poll(app: &mut TagGuiApp) {
                         .and_then(|step| CaptionPosition::from_str_opt(&step.caption_position))
                         .unwrap_or(app.caption_position);
                     app.apply_caption_at(result.index, &caption, position);
+                    if let Some(image) = app.images.get(result.index) {
+                        app.chain.step_completed.insert(image.path.clone());
+                    }
                 }
                 (None, Some(error)) => {
                     app.chain.step_failed += 1;
@@ -424,12 +622,44 @@ fn poll(app: &mut TagGuiApp) {
                 (None, None) => {}
             }
         }
+        return any;
+    }
+    false
+}
+
+fn poll(app: &mut TagGuiApp) {
+    // Any end of a chain run (finish, cancel, failure) lands here on a later
+    // frame; a normal captioning run owns the flag itself, so leave it alone.
+    if !app.chain.running && !app.caption_running {
+        app.undo_grouped = false;
+    }
+    if !app.chain.running {
+        return;
+    }
+    // The image list was replaced under the run: its indices are no longer
+    // valid, so stop before a caption lands on the wrong image.
+    if app.chain.run_folder.is_some() && app.chain.run_folder != app.folder {
+        app.chain.cancel.store(true, Ordering::Relaxed);
+        app.chain.save_resume();
+        app.chain.finish_run();
+        app.log("Model chain stopped because another folder was opened.");
+        return;
+    }
+    // Checked before draining, so a finished run's last result cannot be missed.
+    let done = !app.chain.workers.is_empty()
+        && app.chain.workers.iter().all(|handle| handle.is_finished());
+    if drain_results(app) {
+        let due = app
+            .chain
+            .resume_saved_at
+            .is_none_or(|saved| saved.elapsed() >= RESUME_SAVE_INTERVAL);
+        if due {
+            app.chain.save_resume();
+        }
     }
     if app.chain.confirm_continue {
         return;
     }
-    let done = !app.chain.workers.is_empty()
-        && app.chain.workers.iter().all(|handle| handle.is_finished());
     if !done {
         return;
     }
@@ -443,14 +673,21 @@ fn poll(app: &mut TagGuiApp) {
     match next_action(canceled, every_image_failed, step_index, step_count) {
         ChainTransition::Finish => {
             app.chain.finish_run();
+            if !canceled {
+                app.chain.clear_resume();
+            }
             app.log("Model chain finished.");
             if !canceled && app.settings.shutdown_after_run {
                 app.request_shutdown_after_run();
             }
         }
-        ChainTransition::AskContinue => app.chain.confirm_continue = true,
+        ChainTransition::AskContinue => {
+            app.chain.save_resume();
+            app.chain.confirm_continue = true;
+        }
         ChainTransition::NextStep => {
             app.chain.step_index += 1;
+            app.chain.step_completed.clear();
             start_step(app);
         }
     }
@@ -1037,6 +1274,7 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
         return;
     }
     ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    app.chain.load_resume();
     poll(app);
     let mut is_open = app.chain.open;
     let mut close_clicked = false;
@@ -1284,14 +1522,9 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                 ));
                 ui.horizontal(|ui| {
                     if ui.button("Yes").clicked() {
-                        app.chain.confirm_continue = false;
-                        app.chain.finish_run();
-                        app.chain.running = true;
-                        app.chain.step_index += 1;
-                        start_step(app);
+                        skip_failed_step(app);
                     }
                     if ui.button("No").clicked() {
-                        app.chain.confirm_continue = false;
                         app.chain.finish_run();
                         app.log("Model chain stopped after a failed step.");
                     }
@@ -1355,14 +1588,16 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!app.chain.canceling && !app.caption_running, |ui| {
-                    let label = if running { "Cancel Chain" } else { "Run Chain" };
-                    if ui.button(label).clicked() {
+                    let label = if running { "Stop Chain" } else { "Run Chain" };
+                    let hover = if running {
+                        "Stop now. Continue Chain picks up from here."
+                    } else {
+                        "Start the chain from step 1."
+                    };
+                    if ui.button(label).on_hover_text(hover).clicked() {
                         if running {
-                            // Python cancel_current_run: flag the threads,
-                            // finish immediately; late signals ignored.
-                            app.chain.cancel.store(true, Ordering::Relaxed);
-                            app.chain.finish_run();
-                            app.log("Model chain canceled.");
+                            stop_run(app);
+                            app.log("Model chain stopped.");
                         } else if app.chain.steps.is_empty() {
                             app.chain
                                 .console
@@ -1381,6 +1616,20 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                         }
                     }
                 });
+                if can_continue(app) {
+                    let step = app.chain.resume.as_ref().map_or(0, |r| r.step_index);
+                    if ui
+                        .add_enabled(!app.caption_running, egui::Button::new("Continue Chain"))
+                        .on_hover_text(format!(
+                            "Carry on the stopped run at step {}, with the steps as \
+                             they were when it started.",
+                            step + 1
+                        ))
+                        .clicked()
+                    {
+                        continue_run(app);
+                    }
+                }
                 ui.add_enabled_ui(!running, |ui| {
                     if ui.button("Close").clicked() {
                         close_clicked = true;
@@ -1393,9 +1642,8 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
         app.chain.open = false;
         if app.chain.running {
             // Python closeEvent cancels the in-flight run.
-            app.chain.cancel.store(true, Ordering::Relaxed);
-            app.chain.finish_run();
-            app.log("Model chain canceled.");
+            stop_run(app);
+            app.log("Model chain stopped.");
         }
     }
 }
@@ -1742,5 +1990,130 @@ mod tests {
         });
         assert!(steps[0].input_steps.is_empty());
         assert_eq!(steps[1].input_steps, vec![1]);
+    }
+
+    /// A fake chat-completions server: answers "caption N" after `delay`.
+    fn fake_server(delay: std::time::Duration) -> String {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (number, stream) in listener.incoming().enumerate() {
+                let Ok(mut stream) = stream else { return };
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut length = 0;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let line = line.to_ascii_lowercase();
+                        if let Some(value) = line.strip_prefix("content-length:") {
+                            length = value.trim().parse().unwrap();
+                        }
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    std::thread::sleep(delay);
+                    let reply = format!(
+                        r#"{{"choices":[{{"message":{{"content":"caption {number}"}}}}]}}"#
+                    );
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                });
+            }
+        });
+        url
+    }
+
+    /// An app with three images open and a two-step chain on `url`.
+    fn chain_app(folder: &Path, resume_file: &Path, url: &str) -> TagGuiApp {
+        for name in ["a.png", "b.png", "c.png"] {
+            image::RgbImage::new(4, 4).save(folder.join(name)).unwrap();
+        }
+        let mut app = TagGuiApp::new(tg_core::settings::Settings::default());
+        app.open_folder(folder.to_path_buf());
+        app.selected = None;
+        app.chain.resume_path = Some(resume_file.to_path_buf());
+        app.chain.resume_loaded = true;
+        let step = |prompt: &str| CaptionSettings {
+            backend: "remote".to_string(),
+            api_base_url: url.to_string(),
+            api_model_name: "fake".to_string(),
+            prompt: prompt.to_string(),
+            caption_position: "Insert after last tag".to_string(),
+            batch_size: 1,
+            ..CaptionSettings::default()
+        };
+        app.chain.steps = vec![step("first"), step("then {step1}")];
+        app
+    }
+
+    fn poll_until(app: &mut TagGuiApp, mut reached: impl FnMut(&TagGuiApp) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !reached(app) {
+            assert!(std::time::Instant::now() < deadline, "chain run timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            poll(app);
+        }
+    }
+
+    #[test]
+    fn a_stopped_chain_continues_where_it_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let resume_file = dir.path().join("resume.toml");
+        let url = fake_server(std::time::Duration::from_millis(150));
+        let mut app = chain_app(dir.path(), &resume_file, &url);
+        begin_run(&mut app);
+        poll_until(&mut app, |app| app.chain.step_done == 1);
+        stop_run(&mut app);
+        assert!(!app.chain.running);
+        assert!(can_continue(&app));
+        let saved = ChainResume::load(&resume_file).unwrap();
+        assert_eq!(saved.step_index, 0);
+        assert_eq!(saved.images.iter().filter(|image| image.done).count(), 1);
+        assert_eq!(app.images[0].tags.len(), 1);
+        assert!(app.images[1].tags.is_empty());
+
+        // As after a restart: only the file is left.
+        let mut app = chain_app(dir.path(), &resume_file, &url);
+        app.chain.steps.clear();
+        app.chain.resume_loaded = false;
+        app.chain.load_resume();
+        continue_run(&mut app);
+        assert!(app.chain.running);
+        assert_eq!((app.chain.step_done, app.chain.step_total), (1, 3));
+        poll_until(&mut app, |app| !app.chain.running);
+        // One caption per step per image: nothing redone, nothing skipped.
+        for image in &app.images {
+            assert_eq!(image.tags.len(), 2, "{:?}", image.path);
+        }
+        assert!(!can_continue(&app));
+        assert!(!resume_file.exists());
+    }
+
+    #[test]
+    fn continue_is_offered_only_for_the_folder_of_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let resume_file = dir.path().join("resume.toml");
+        let url = fake_server(std::time::Duration::from_millis(100));
+        let mut app = chain_app(dir.path(), &resume_file, &url);
+        begin_run(&mut app);
+        // Opening another folder stops the run instead of captioning it.
+        app.open_folder(other.path().to_path_buf());
+        poll(&mut app);
+        assert!(!app.chain.running);
+        assert!(!can_continue(&app));
+        app.open_folder(dir.path().to_path_buf());
+        assert!(can_continue(&app));
     }
 }

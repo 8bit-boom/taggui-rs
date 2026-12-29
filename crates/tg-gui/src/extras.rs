@@ -212,15 +212,22 @@ pub fn extras_panel(
             let mut subfolders_changed = false;
             ui.horizontal_wrapped(|ui| {
                 ui.heading("Dataset");
+                let idle = !app.caption_running && !app.chain.running;
                 subfolders_changed |= ui
-                    .checkbox(&mut app.settings.include_subfolders, "Include subfolders")
+                    .add_enabled(
+                        idle,
+                        egui::Checkbox::new(
+                            &mut app.settings.include_subfolders,
+                            "Include subfolders",
+                        ),
+                    )
                     .on_hover_text(
                         "List images in subfolders of the opened folder. Hidden folders are skipped.",
                     )
                     .changed();
                 let depth_changed = ui
                     .add_enabled(
-                        app.settings.include_subfolders,
+                        idle && app.settings.include_subfolders,
                         egui::DragValue::new(&mut app.settings.subfolder_depth)
                             .range(0..=20)
                             .prefix("depth "),

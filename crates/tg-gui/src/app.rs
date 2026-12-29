@@ -1593,6 +1593,8 @@ impl eframe::App for TagGuiApp {
     }
 
     fn on_exit(&mut self, _glow: Option<&eframe::glow::Context>) {
+        // Keeps an up-to-date resume point for a model chain that is running.
+        super::chains::stop_run(self);
         self.vllm.stop();
         super::presets::remember_model_settings(self);
         self.settings.last_caption_form = Some(super::presets::capture_caption_settings(self));
