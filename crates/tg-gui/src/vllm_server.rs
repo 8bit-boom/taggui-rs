@@ -35,6 +35,8 @@ pub struct VllmServer {
     log: Arc<Mutex<VecDeque<String>>>,
     ready_rx: Option<Receiver<()>>,
     probe_cancel: Arc<AtomicBool>,
+    /// Ends the server inside WSL (see `VllmSettings::wsl_stop_command`).
+    wsl_stop: Option<(String, Vec<String>)>,
 }
 
 impl VllmServer {
@@ -46,6 +48,18 @@ impl VllmServer {
     pub fn stop(&mut self) {
         self.probe_cancel.store(true, Ordering::Relaxed);
         self.ready_rx = None;
+        // Also after a launcher that exited by itself: the Linux side may live on.
+        if let Some((program, args)) = self.wsl_stop.take() {
+            let stopped = Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if let Err(error) = stopped {
+                tracing::warn!(%error, "could not stop the server inside WSL");
+            }
+        }
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -116,6 +130,7 @@ pub fn start(app: &mut TagGuiApp) {
                 pipe_to_log(err, app.vllm.log.clone());
             }
             app.vllm.child = Some(child);
+            app.vllm.wsl_stop = settings.wsl_stop_command();
             app.vllm.status = Status::Starting;
             // Probe /v1/models until the server answers.
             let cancel = Arc::new(AtomicBool::new(false));

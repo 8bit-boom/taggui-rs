@@ -216,6 +216,34 @@ impl VllmSettings {
         Ok((program, args))
     }
 
+    /// For a server started through `wsl`: the command that ends it inside
+    /// WSL. Killing `wsl.exe` on Windows leaves the Linux process running,
+    /// still holding GPU memory. `None` for other launchers.
+    pub fn wsl_stop_command(&self) -> Option<(String, Vec<String>)> {
+        let (launcher, process) = match self.kind {
+            ServerKind::Vllm => (&self.command, "vllm serve"),
+            ServerKind::Llama => (&self.llama_command, "llama-server"),
+        };
+        let launcher = split_args(launcher);
+        let program = launcher.first()?;
+        let file = program.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+        if file != "wsl" && file != "wsl.exe" {
+            return None;
+        }
+        let mut args = Vec::new();
+        if let Some(at) = launcher
+            .iter()
+            .position(|arg| arg == "-d" || arg == "--distribution")
+        {
+            args.extend(launcher.get(at..at + 2)?.iter().cloned());
+        }
+        // `--exec` runs pkill without a shell, so the pattern stays intact.
+        // The end anchor keeps port 800 from matching 8000.
+        args.extend(["--exec", "pkill", "-f"].map(str::to_owned));
+        args.push(format!("{process}.*--port {}( |$)", self.port));
+        Some((program.clone(), args))
+    }
+
     /// The OpenAI-compatible base URL the launched server will answer on.
     pub fn base_url(&self) -> String {
         format!("http://127.0.0.1:{}/v1", self.port)
@@ -225,6 +253,36 @@ impl VllmSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_wsl_launchers_get_a_stop_command() {
+        let mut settings = VllmSettings {
+            command: "wsl -d Ubuntu /home/u/vllm/bin/vllm".into(),
+            port: 8000,
+            ..VllmSettings::default()
+        };
+        let (program, args) = settings.wsl_stop_command().unwrap();
+        assert_eq!(program, "wsl");
+        assert_eq!(
+            args,
+            [
+                "-d",
+                "Ubuntu",
+                "--exec",
+                "pkill",
+                "-f",
+                "vllm serve.*--port 8000( |$)"
+            ]
+        );
+        settings.command = "C:\\Windows\\System32\\WSL.EXE vllm".into();
+        assert_eq!(settings.wsl_stop_command().unwrap().1[0], "--exec");
+        settings.command = "vllm".into();
+        assert_eq!(settings.wsl_stop_command(), None);
+        settings.kind = ServerKind::Llama;
+        settings.llama_command = "wsl llama-server".into();
+        let (_, args) = settings.wsl_stop_command().unwrap();
+        assert_eq!(args[3], "llama-server.*--port 8000( |$)");
+    }
 
     #[test]
     fn splits_with_quotes() {

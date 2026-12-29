@@ -634,6 +634,13 @@ fn remote_api_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
         ui.end_row();
         hint_label(
             ui,
+            "Parallel requests",
+            "How many images are sent to the server at once. vLLM and llama-server with several slots get faster with more (try 8 or 16); lower it if the server runs out of memory.",
+        );
+        ui.add(egui::DragValue::new(&mut app.batch_size).range(1..=64));
+        ui.end_row();
+        hint_label(
+            ui,
             "Max image side (px)",
             "Shrink the longest side of each image to this many pixels before sending it to the server (0 = send the original). Lowers upload size; the server still applies its own limits.",
         );

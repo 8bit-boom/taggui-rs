@@ -678,6 +678,13 @@ server for you and fills in the URL when it is ready. Choose the server type:
     Unsloth's `llama-server` build; `ggml-org` repositories need a mainline
     build (for Inkling 2 Mini, b12611 or newer).
 
+For a server launched with `wsl ...`, **Stop** also ends it inside WSL, so it
+does not keep holding GPU memory.
+
+**Parallel requests** (under the server URL) sets how many images are sent at
+once. vLLM in particular gets faster with 8 or 16 if the card has the memory.
+Model chain steps keep the number they were added with.
+
 Press **Start**, wait for the "ready" message in the Console, then run the
 Auto-Captioner as usual. **Stop** ends the server. The app stops a server that
 it started when you close it.
