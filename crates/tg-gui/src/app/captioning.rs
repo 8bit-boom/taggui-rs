@@ -32,6 +32,7 @@ impl TagGuiApp {
         if self.caption_running {
             return;
         }
+        let continued = self.continued_manifest.take();
         let settings = crate::presets::capture_caption_settings(self);
         let target_count = self.caption_run_target_count();
         let retrying = self.retry_targets.is_some();
@@ -53,7 +54,7 @@ impl TagGuiApp {
         let target_indices: Vec<usize> = targets.iter().map(|(index, _)| *index).collect();
         let target_names: Vec<String> = targets
             .iter()
-            .map(|(_, path)| file_name_string(path))
+            .map(|(_, path)| self.manifest_name(path))
             .collect();
         let (sender, receiver) = mpsc::channel();
         self.caption_results = receiver;
@@ -95,11 +96,10 @@ impl TagGuiApp {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs())
             .unwrap_or(0);
-        self.run_manifest = Some(RunManifest::new(
-            started_unix,
-            &settings.backend,
-            target_names,
-        ));
+        self.run_manifest =
+            Some(continued.unwrap_or_else(|| {
+                RunManifest::new(started_unix, &settings.backend, target_names)
+            }));
         self.write_run_manifest();
         if self.settings.backup_before_caption_run {
             self.backup_captions_before_run(&target_indices);
@@ -314,10 +314,16 @@ impl TagGuiApp {
                 self.request_shutdown_after_run();
             }
         } else if canceled {
-            self.log(format!(
-                "Captioning canceled after {} images",
-                self.caption_done_count
-            ));
+            match &self.resumable_run {
+                Some((done, total, _)) => {
+                    let line = format!(
+                        "Captioning stopped: {done} of {total} images done. \
+                        Use 'Continue captioning' to do the rest."
+                    );
+                    self.log(line);
+                }
+                None => self.log("Captioning stopped."),
+            }
         } else {
             self.log(format!(
                 "Captioning stopped after {} images (run-level error)",
@@ -334,9 +340,15 @@ impl TagGuiApp {
         if self.caption_running {
             return;
         }
-        let Some((_, _, remaining)) = self.resumable_run.take() else {
+        // Kept until the run really starts, so a failed start can be retried.
+        let Some((_, _, remaining)) = self.resumable_run.clone() else {
             return;
         };
+        self.continued_manifest = self
+            .folder
+            .as_deref()
+            .and_then(RunManifest::load)
+            .or_else(|| self.run_manifest.clone());
         self.retry_targets = Some(remaining);
         self.start_captioning();
     }
@@ -358,7 +370,7 @@ impl TagGuiApp {
         if let Some((done, total, _)) = self.resumable_run {
             self.log(format!(
                 "An interrupted captioning run was found ({done} of {total} images done). \
-                Use 'Resume interrupted run' in the Auto-Captioner."
+                Use 'Continue captioning' in the Auto-Captioner."
             ));
         }
     }
@@ -369,7 +381,7 @@ impl TagGuiApp {
         let names: Vec<String> = self
             .images
             .iter()
-            .map(|image| file_name_string(&image.path))
+            .map(|image| self.manifest_name(&image.path))
             .collect();
         let remaining = remaining_indices(manifest, &names);
         self.resumable_run = if remaining.is_empty() {
@@ -386,7 +398,7 @@ impl TagGuiApp {
         let Some(image) = self.images.get(index) else {
             return;
         };
-        let name = file_name_string(&image.path);
+        let name = self.manifest_name(&image.path);
         let Some(manifest) = self.run_manifest.as_mut() else {
             return;
         };
@@ -436,6 +448,67 @@ impl TagGuiApp {
         }
     }
 
+    /// The name an image has in the run manifest: its path inside the folder
+    /// (`/` separators), so equal file names in subfolders stay apart.
+    fn manifest_name(&self, path: &std::path::Path) -> String {
+        match self
+            .folder
+            .as_deref()
+            .and_then(|folder| path.strip_prefix(folder).ok())
+        {
+            Some(relative) => relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/"),
+            None => file_name_string(path),
+        }
+    }
+
+    /// Takes in the results that have arrived and ends the run when it is over.
+    pub(super) fn poll_caption_run(&mut self) {
+        if !self.caption_running {
+            return;
+        }
+        // Checked before draining, so the last result cannot be missed.
+        let workers_done = self
+            .caption_workers
+            .iter()
+            .all(|handle| handle.is_finished());
+        self.ingest_arrived_results();
+        let all_reported = self.caption_done_count >= self.caption_target_count;
+        if all_reported || workers_done {
+            self.finish_caption_run(all_reported);
+        }
+    }
+
+    fn ingest_arrived_results(&mut self) {
+        while let Ok(result) = self.caption_results.try_recv() {
+            self.ingest_caption_result(result);
+        }
+    }
+
+    /// Stops the run at once, keeping its progress. Waits for the workers.
+    pub(super) fn abort_caption_run(&mut self) {
+        if !self.caption_running {
+            return;
+        }
+        self.caption_cancel.store(true, Ordering::Relaxed);
+        self.ingest_arrived_results();
+        self.finish_caption_run(false);
+    }
+
+    /// Saves a running job's progress when the app closes, without waiting
+    /// for the images still being captioned.
+    pub(super) fn save_caption_progress_on_exit(&mut self) {
+        if !self.caption_running {
+            return;
+        }
+        self.caption_cancel.store(true, Ordering::Relaxed);
+        self.ingest_arrived_results();
+        self.write_run_manifest();
+    }
+
     pub fn stop_captioning(&mut self) {
         if self.caption_running {
             self.caption_cancel.store(true, Ordering::Relaxed);
@@ -465,5 +538,127 @@ mod run_manifest_tests {
         assert_eq!(remaining_indices(&manifest, &names), vec![3]);
         manifest.mark_done("d.png");
         assert_eq!(remaining_indices(&manifest, &names), Vec::<usize>::new());
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+
+    /// A fake chat-completions server that answers after a short delay.
+    fn fake_server() -> String {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let line = line.to_ascii_lowercase();
+                    if let Some(value) = line.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                if reader.read_exact(&mut body).is_err() {
+                    continue;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let reply = r#"{"choices":[{"message":{"content":"a caption"}}]}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+        url
+    }
+
+    fn open_app(folder: &std::path::Path, url: &str) -> TagGuiApp {
+        let settings = tg_core::settings::Settings {
+            include_subfolders: true,
+            ..Default::default()
+        };
+        let mut app = TagGuiApp::new(settings);
+        app.backend = CaptionBackend::RemoteApi;
+        app.api_base_url = url.to_string();
+        app.api_model_name = "fake".to_string();
+        app.batch_size = 1;
+        app.open_folder(folder.to_path_buf());
+        app.selected = None;
+        app
+    }
+
+    fn poll_until(app: &mut TagGuiApp, reached: impl Fn(&TagGuiApp) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !reached(app) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "caption run timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.poll_caption_run();
+        }
+    }
+
+    #[test]
+    fn a_stopped_job_continues_and_keeps_its_count() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        // The same file names at two levels.
+        for name in [
+            "a.png",
+            "b.png",
+            "c.png",
+            "d.png",
+            "sub/a.png",
+            "sub/b.png",
+            "sub/c.png",
+            "sub/d.png",
+        ] {
+            image::RgbImage::new(4, 4)
+                .save(dir.path().join(name))
+                .unwrap();
+        }
+        let url = fake_server();
+        let mut app = open_app(dir.path(), &url);
+        app.start_captioning();
+        poll_until(&mut app, |app| app.caption_done_count == 1);
+        app.stop_captioning();
+        poll_until(&mut app, |app| !app.caption_running);
+        let (first, total, _) = app.resumable_run.clone().unwrap();
+        assert_eq!(total, 8);
+        assert!((1..8).contains(&first), "{first}");
+
+        // A second stop keeps counting the whole job.
+        app.resume_interrupted_run();
+        poll_until(&mut app, |app| app.caption_done_count == 1);
+        app.stop_captioning();
+        poll_until(&mut app, |app| !app.caption_running);
+        let (second, total, _) = app.resumable_run.clone().unwrap();
+        assert_eq!(total, 8);
+        assert!(second > first, "{first} then {second}");
+
+        // As after a restart.
+        let mut app = open_app(dir.path(), &url);
+        assert_eq!(app.resumable_run.as_ref().unwrap().0, second);
+        app.resume_interrupted_run();
+        poll_until(&mut app, |app| !app.caption_running);
+        for image in &app.images {
+            assert_eq!(image.tags.len(), 1, "{:?}", image.path);
+        }
+        assert!(app.resumable_run.is_none());
+        assert!(RunManifest::load(dir.path()).is_none());
     }
 }

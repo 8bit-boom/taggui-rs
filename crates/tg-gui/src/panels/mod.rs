@@ -1195,14 +1195,18 @@ fn run_controls(ui: &mut egui::Ui, app: &mut TagGuiApp) {
             }
         }
         if !app.caption_running {
-            let remaining_count = app.resumable_run.as_ref().map(|(_, _, rest)| rest.len());
-            if let Some(remaining_count) = remaining_count {
+            let progress = app
+                .resumable_run
+                .as_ref()
+                .map(|(done, total, rest)| (*done, *total, rest.len()));
+            if let Some((done, total, remaining_count)) = progress {
                 let enabled = !app.chain.running && !app.ai_compare.running;
                 let clicked = ui
                     .add_enabled(
                         enabled,
                         egui::Button::new(format!(
-                            "Resume interrupted run ({remaining_count} remaining)"
+                            "Continue captioning ({done} of {total} done, \
+                             {remaining_count} left)"
                         )),
                     )
                     .on_hover_text(

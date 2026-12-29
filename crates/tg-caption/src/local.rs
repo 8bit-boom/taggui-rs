@@ -117,6 +117,9 @@ pub enum LocalError {
     Tokenize(i32),
     #[error("evaluation failed (code {0}); usually the image + prompt did not fit the context or GPU memory ran out - see the log")]
     Eval(i32),
+    /// The run was stopped mid-image; the text so far is cut off.
+    #[error("captioning was canceled")]
+    Canceled,
 }
 
 /// Progress event streamed back to the GUI per image.
@@ -530,8 +533,10 @@ unsafe fn caption_single(
         // stream: min/max bound the caption after the closing think tag,
         // reasoning gets its own generous budget.
         let mut visible_state = VisibleLengthState::new(params.max_tokens, params.disable_thinking);
+        let mut canceled = false;
         loop {
             if cancel.load(Ordering::Relaxed) {
+                canceled = true;
                 break;
             }
             let mut token = sys::llama_sampler_sample(sampler, lctx, -1);
@@ -567,6 +572,10 @@ unsafe fn caption_single(
             let _ = n_past;
         }
         sys::llama_sampler_free(sampler);
+        if canceled {
+            // Never hand a half-written caption to the caller.
+            return Err(LocalError::Canceled);
+        }
         if params.keep_thinking && !params.disable_thinking {
             // The opening tag was part of our prompt, not the model's output.
             // Return the raw reply (newlines intact): the caller splits the
@@ -814,6 +823,8 @@ pub fn run_local_captioning(
                 loaded.n_batch,
             ) {
                 Ok(caption) => (Some(caption), None),
+                // Not reported: the image stays to be done.
+                Err(LocalError::Canceled) => break,
                 Err(error) => (None, Some(error.to_string())),
             };
             send(LocalProgress {

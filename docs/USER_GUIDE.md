@@ -396,16 +396,18 @@ options) can be saved as a named **profile** with **Save Profile**, and loaded
 or deleted from the profile row. Use profiles for setups such as "WD tags" and
 "Qwen3.8 natural language".
 
-### Interrupted runs
+### Stopping and continuing a job
 
-While a captioning run is going, the folder holds a small hidden `.taggui-run`
-file that lists the images the run still has to do. If the app closes or the
-run is cancelled before every image is done, the file is kept. When you open
-the folder again, the app says how many images were done and the Auto-Captioner
-shows **Resume interrupted run (N remaining)**. It captions only the images that
-are left, using the Auto-Captioner settings as they are now. A run that reports
-every image is finished and removes the file. The file is safe to delete; that
-only forgets the interrupted run.
+While a captioning job is going, the folder holds a small hidden `.taggui-run`
+file that records which images are done. If you stop the job, close the app, or
+open another folder before every image is done, the file is kept. The
+Auto-Captioner then shows **Continue captioning (N of M done, K left)**, also
+after a restart. It captions only the images that are left, using the
+Auto-Captioner settings as they are now, and the count keeps covering the whole
+job if you stop again. An image that was still being captioned when you stopped
+is done again, so a cut-off caption is not saved. Pressing the normal run button
+starts a new job instead. A job that reports every image removes the file, and
+deleting the file only forgets the job.
 
 ## 10. Prompt templates
 
@@ -496,7 +498,8 @@ visible image (a confirmation names the count when more than one). Each step use
 position, so a first step set to *Overwrite all tags* followed by steps set to
 *Insert after last tag* builds up a caption in layers. The window shows
 step and image progress and a console. If a step fails for every image, you
-are asked whether to continue with the next step. **Cancel Chain** stops it.
+are asked whether to continue with the next step. **Stop Chain** stops it, and **Continue Chain** picks it up where it
+stopped, also after a restart, with the steps as they were when it started.
 
 Between steps the app keeps the loaded model in memory when the next step uses
 the same model, which saves the load time. It frees it when the chain ends or

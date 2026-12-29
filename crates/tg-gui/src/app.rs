@@ -271,6 +271,9 @@ pub struct TagGuiApp {
     /// run, indices still to caption). Set when a folder with such a run is
     /// opened, or when a run ends unfinished.
     pub resumable_run: Option<(usize, usize, Vec<usize>)>,
+    /// Manifest of the run being resumed, carried into the next start so the
+    /// done count keeps covering the whole job.
+    continued_manifest: Option<RunManifest>,
     /// Multi-image caption confirmation modal (Python
     /// `CaptionMultipleImagesDialog`) is open.
     pub caption_confirm_open: bool,
@@ -464,6 +467,7 @@ impl TagGuiApp {
             run_manifest: None,
             run_manifest_written_at: None,
             resumable_run: None,
+            continued_manifest: None,
             caption_confirm_open: false,
             caption_confirm_show_alert: true,
             caption_show_alert: false,
@@ -599,6 +603,8 @@ impl TagGuiApp {
         ) {
             Ok(images) => {
                 let count = images.len();
+                // A run holds indices into the old list: stop it first.
+                self.abort_caption_run();
                 self.images = images;
                 self.folder = Some(folder.clone());
                 self.reset_thumbnails();
@@ -1216,28 +1222,7 @@ impl TagGuiApp {
             self.viewer_image = Some((loaded.index, handle));
         }
         // Caption results.
-        if self.caption_running {
-            let mut results = Vec::new();
-            while let Ok(result) = self.caption_results.try_recv() {
-                results.push(result);
-            }
-            for result in results {
-                self.ingest_caption_result(result);
-            }
-            let all_reported = self.caption_done_count >= self.caption_target_count;
-            let workers_done = self
-                .caption_workers
-                .iter()
-                .all(|handle| handle.is_finished());
-            if all_reported || workers_done {
-                // A worker can enqueue its last result the instant before
-                // `is_finished` flips; drain once more before closing.
-                while let Ok(result) = self.caption_results.try_recv() {
-                    self.ingest_caption_result(result);
-                }
-                self.finish_caption_run(all_reported);
-            }
-        }
+        self.poll_caption_run();
         // Kick background decode jobs (persistent workers, started once).
         self.pump_decode_queues(ctx);
     }
@@ -1595,6 +1580,7 @@ impl eframe::App for TagGuiApp {
     fn on_exit(&mut self, _glow: Option<&eframe::glow::Context>) {
         // Keeps an up-to-date resume point for a model chain that is running.
         super::chains::stop_run(self);
+        self.save_caption_progress_on_exit();
         self.vllm.stop();
         super::presets::remember_model_settings(self);
         self.settings.last_caption_form = Some(super::presets::capture_caption_settings(self));
