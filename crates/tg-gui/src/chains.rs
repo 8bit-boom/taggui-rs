@@ -1269,6 +1269,35 @@ fn template_picker(ui: &mut egui::Ui, app: &mut TagGuiApp, index: usize) {
     crate::panels::store_template_pick(app, (model, purpose, captioner));
 }
 
+/// The keep-awake and shut-down checkboxes. These are the same settings as in
+/// the Settings window, so they also apply to captioning runs, and they can be
+/// changed while a chain is running.
+fn power_options(ui: &mut egui::Ui, app: &mut TagGuiApp) {
+    ui.horizontal_wrapped(|ui| {
+        let mut changed = ui
+            .checkbox(&mut app.settings.keep_awake_during_run, "Keep PC awake")
+            .on_hover_text("Stops Windows from sleeping while a run is busy.")
+            .changed();
+        changed |= ui
+            .checkbox(
+                &mut app.settings.shutdown_after_run,
+                "Shut down PC after tasks",
+            )
+            .on_hover_text(
+                "Windows only. Starts a shutdown 60 seconds after the chain or a \
+                 captioning run finishes. Not after Stop. Run `shutdown /a` in a \
+                 terminal to cancel it.",
+            )
+            .changed();
+        if changed {
+            // Saved at once: a shutdown must not lose the choice.
+            if let Err(error) = app.settings.save(&tg_core::settings::default_config_path()) {
+                tracing::warn!(%error, "could not save the power settings");
+            }
+        }
+    });
+}
+
 pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
     if !app.chain.open {
         return;
@@ -1350,6 +1379,7 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                     }
                 });
             });
+            power_options(ui, app);
 
             egui::Frame::new()
                 .stroke(egui::Stroke::new(
