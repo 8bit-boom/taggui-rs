@@ -66,6 +66,8 @@ pub struct Settings {
     pub reopen_last_folder: bool,
     /// Also list the images in subfolders of the opened folder.
     pub include_subfolders: bool,
+    /// How many folder levels below the opened folder to include (0 = no limit).
+    pub subfolder_depth: u32,
     /// Last prompt-template picker choices (target model, purpose,
     /// captioning model), by name, shared by the Auto-Captioner and the
     /// model-chain editor. Empty = first entry.
@@ -275,6 +277,7 @@ impl Default for Settings {
             window_maximized: false,
             reopen_last_folder: true,
             include_subfolders: false,
+            subfolder_depth: 0,
             template_model: String::new(),
             template_purpose: String::new(),
             template_captioner: String::new(),

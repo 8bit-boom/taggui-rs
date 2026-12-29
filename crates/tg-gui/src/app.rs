@@ -595,6 +595,7 @@ impl TagGuiApp {
             &self.settings.image_list_file_formats,
             &self.settings.effective_tag_separator(),
             self.settings.include_subfolders,
+            self.settings.subfolder_depth,
         ) {
             Ok(images) => {
                 let count = images.len();
@@ -703,6 +704,7 @@ impl TagGuiApp {
             &self.settings.image_list_file_formats,
             &self.settings.effective_tag_separator(),
             self.settings.include_subfolders,
+            self.settings.subfolder_depth,
         ) {
             Ok(images) => {
                 let count = images.len();

@@ -218,6 +218,16 @@ pub fn extras_panel(
                         "List images in subfolders of the opened folder. Hidden folders are skipped.",
                     )
                     .changed();
+                let depth_changed = ui
+                    .add_enabled(
+                        app.settings.include_subfolders,
+                        egui::DragValue::new(&mut app.settings.subfolder_depth)
+                            .range(0..=20)
+                            .prefix("depth "),
+                    )
+                    .on_hover_text("How many levels of subfolders to include. 0 = no limit.")
+                    .changed();
+                subfolders_changed |= depth_changed;
                 ui.label(format!(
                     "{} images - {} tagged, {} untagged - {} tags total \
                      ({:.1}/image), {} unique",

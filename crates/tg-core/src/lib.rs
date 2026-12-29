@@ -30,17 +30,19 @@ pub fn scan_directory(
     file_formats: &str,
     tag_separator: &str,
 ) -> Result<Vec<image_entry::ImageEntry>, std::io::Error> {
-    scan_directory_with(directory_path, file_formats, tag_separator, false)
+    scan_directory_with(directory_path, file_formats, tag_separator, false, 0)
 }
 
 /// Like [`scan_directory`], and with `include_subfolders` also the images in
-/// subfolders (at any depth). Hidden folders (names starting with `.`) and
-/// symbolic links to folders are skipped, so a link cannot loop back.
+/// subfolders, `max_depth` levels down (0 = no limit). Hidden folders (names
+/// starting with `.`) and symbolic links to folders are skipped, so a link
+/// cannot loop back.
 pub fn scan_directory_with(
     directory_path: &std::path::Path,
     file_formats: &str,
     tag_separator: &str,
     include_subfolders: bool,
+    max_depth: u32,
 ) -> Result<Vec<image_entry::ImageEntry>, std::io::Error> {
     let suffixes: Vec<String> = file_formats
         .split(',')
@@ -49,7 +51,14 @@ pub fn scan_directory_with(
         .collect();
     // First pass: collect the matching image paths (cheap directory work).
     let mut paths = Vec::new();
-    collect_image_paths(directory_path, &suffixes, include_subfolders, &mut paths)?;
+    // How many folder levels below the opened one may be entered: none,
+    // `max_depth` levels, or unlimited when `max_depth` is 0.
+    let levels = match (include_subfolders, max_depth) {
+        (false, _) => 0,
+        (true, 0) => u32::MAX,
+        (true, depth) => depth,
+    };
+    collect_image_paths(directory_path, &suffixes, levels, &mut paths)?;
     // Second pass: read the per-image metadata, in parallel for big folders.
     // Dimensions come from the folder's cache when the file is unchanged.
     let mut cache = dimcache::DimCache::load(directory_path);
@@ -71,12 +80,12 @@ pub fn scan_directory_with(
     Ok(entries)
 }
 
-/// Append the paths of the image files in `directory` (and, when
-/// `recursive`, in its subfolders) whose extension is in `suffixes`.
+/// Append the paths of the image files in `directory` (and, while
+/// `levels_left` allows, in its subfolders) whose extension is in `suffixes`.
 fn collect_image_paths(
     directory: &std::path::Path,
     suffixes: &[String],
-    recursive: bool,
+    levels_left: u32,
     paths: &mut Vec<std::path::PathBuf>,
 ) -> Result<(), std::io::Error> {
     for dir_entry in std::fs::read_dir(directory)? {
@@ -85,10 +94,10 @@ fn collect_image_paths(
         // `file_type` does not follow symbolic links.
         if dir_entry.file_type()?.is_dir() {
             let hidden = dir_entry.file_name().to_string_lossy().starts_with('.');
-            if recursive && !hidden {
+            if levels_left > 0 && !hidden {
                 // An unreadable subfolder is skipped, not an error for the
                 // whole scan.
-                let _ = collect_image_paths(&path, suffixes, recursive, paths);
+                let _ = collect_image_paths(&path, suffixes, levels_left - 1, paths);
             }
             continue;
         }
@@ -405,11 +414,13 @@ mod tests {
         std::fs::create_dir(root.path().join(".hidden")).unwrap();
         std::fs::write(root.path().join(".hidden").join("skip.png"), b"x").unwrap();
 
-        let flat = scan_directory_with(root.path(), "png", ", ", false).unwrap();
+        let flat = scan_directory_with(root.path(), "png", ", ", false, 0).unwrap();
         assert_eq!(flat.len(), 1);
         assert!(flat[0].path.ends_with("top.png"));
 
-        let deep = scan_directory_with(root.path(), "png", ", ", true).unwrap();
+        let depth_one = scan_directory_with(root.path(), "png", ", ", true, 1).unwrap();
+        assert_eq!(depth_one.len(), 2);
+        let deep = scan_directory_with(root.path(), "png", ", ", true, 0).unwrap();
         let names: Vec<_> = deep
             .iter()
             .map(|entry| entry.path.strip_prefix(root.path()).unwrap().to_path_buf())
