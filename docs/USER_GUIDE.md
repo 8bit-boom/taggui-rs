@@ -256,7 +256,7 @@ whether this build can use it (for example "build: CUDA (offloaded)").
 |---|---|
 | **Remote API** | you have an OpenAI-compatible server (vLLM, SGLang, llama-server, LM Studio...). Best for the newest or very large models. |
 | **Local GGUF** | you want the app to run a model itself, offline, using llama.cpp. Needs a GGUF model file and, for vision models, an `mmproj` projector. |
-| **WD Tagger** | you want booru-style tags (not sentences) from a WD / SmilingWolf ONNX tagger. Fast and runs on CPU. |
+| **WD Tagger** | you want booru-style tags (not sentences) from a WD / SmilingWolf ONNX tagger. Fast; uses the GPU on Windows. |
 
 Each backend remembers its own settings.
 
@@ -373,6 +373,12 @@ chain, a model that two steps share stays loaded between them.
   (0.35 is a common choice).
 * **Max tags**: the most tags to keep per image.
 * **Tags to exclude**: comma-separated tags never to add.
+
+On Windows the tagger runs on the GPU through DirectML, which works with
+NVIDIA, AMD and Intel cards and needs no CUDA install. If the GPU cannot run
+the model, it uses the CPU instead. The log file in `logs` says which one was
+used (search for `WD tagger:`). To force the CPU, set the environment variable
+`TAGGUI_WD_CPU=1` before starting the app. Elsewhere the tagger runs on the CPU.
 
 ### Settings are remembered per model
 

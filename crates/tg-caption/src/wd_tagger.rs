@@ -178,6 +178,52 @@ impl Default for WdTaggerSettings {
     }
 }
 
+/// Set this environment variable to run the tagger on the CPU on Windows.
+#[cfg(windows)]
+const CPU_ONLY_VARIABLE: &str = "TAGGUI_WD_CPU";
+
+/// Whether to try the GPU: yes unless `TAGGUI_WD_CPU` is set to something
+/// other than `0`.
+#[cfg(any(windows, test))]
+fn gpu_wanted(cpu_only: Option<std::ffi::OsString>) -> bool {
+    cpu_only.is_none_or(|value| value.is_empty() || value == "0")
+}
+
+fn cpu_session(
+    environment: &ort::environment::Environment,
+    model_path: &Path,
+) -> Result<ort::session::Session, WdTaggerError> {
+    ort::session::Session::builder(environment)
+        .and_then(|mut builder| builder.commit_from_file(model_path))
+        .map_err(|source| WdTaggerError::Model(source.to_string()))
+}
+
+/// A session on the GPU through DirectML, which works with any DirectX 12
+/// card (NVIDIA, AMD or Intel) and needs no CUDA install.
+#[cfg(windows)]
+fn gpu_session(
+    environment: &ort::environment::Environment,
+    model_path: &Path,
+) -> Result<ort::session::Session, String> {
+    use ort::ep::directml::PerformancePreference;
+
+    let provider = ort::ep::DirectML::default()
+        .with_performance_preference(PerformancePreference::HighPerformance)
+        .build()
+        .error_on_failure();
+    let builder = ort::session::Session::builder(environment).map_err(|e| e.to_string())?;
+    let builder = builder
+        .with_execution_providers([provider])
+        .map_err(|e| e.to_string())?;
+    // DirectML does not support memory patterns.
+    let mut builder = builder
+        .with_memory_pattern(false)
+        .map_err(|e| e.to_string())?;
+    builder
+        .commit_from_file(model_path)
+        .map_err(|e| e.to_string())
+}
+
 /// ONNX Runtime allows exactly one environment per process, so it is created
 /// once and shared by every tagger load (chains and re-runs load several).
 fn shared_environment() -> Result<&'static ort::environment::Environment, WdTaggerError> {
@@ -241,9 +287,19 @@ impl WdTagger {
     pub fn load(model_path: &Path) -> Result<Self, WdTaggerError> {
         tracing::info!(model = %model_path.display(), "loading WD tagger");
         let environment = shared_environment()?;
-        let session = ort::session::Session::builder(environment)
-            .and_then(|mut builder| builder.commit_from_file(model_path))
-            .map_err(|source| WdTaggerError::Model(source.to_string()))?;
+        #[cfg(windows)]
+        let (session, on_gpu) = match gpu_wanted(std::env::var_os(CPU_ONLY_VARIABLE))
+            .then(|| gpu_session(environment, model_path))
+        {
+            Some(Ok(session)) => (session, true),
+            Some(Err(error)) => {
+                tracing::warn!(%error, "WD tagger: no GPU session, using the CPU");
+                (cpu_session(environment, model_path)?, false)
+            }
+            None => (cpu_session(environment, model_path)?, false),
+        };
+        #[cfg(not(windows))]
+        let session = cpu_session(environment, model_path)?;
         // Input shape: [batch?, H, W, 3]; dimension 1 is the side length.
         let input_dimension = session
             .inputs()
@@ -268,14 +324,40 @@ impl WdTagger {
             .unwrap_or(Path::new("."))
             .join("selected_tags.csv");
         let (tags, rating_indices, _general, _character) = parse_tags_csv(&tags_path)?;
-        Ok(Self {
+        #[allow(unused_mut)]
+        let mut tagger = Self {
             session,
             input_name,
             output_name,
             input_dimension,
             tags,
             rating_indices,
-        })
+        };
+        #[cfg(windows)]
+        if on_gpu {
+            // Some GPUs or drivers only fail at the first run, so try one.
+            match tagger.warm_up() {
+                Ok(()) => tracing::info!("WD tagger: running on the GPU (DirectML)"),
+                Err(error) => {
+                    tracing::warn!(%error, "WD tagger: the GPU failed, using the CPU");
+                    tagger.session = cpu_session(environment, model_path)?;
+                }
+            }
+        }
+        Ok(tagger)
+    }
+
+    /// One inference on a blank image.
+    #[cfg(windows)]
+    fn warm_up(&mut self) -> Result<(), WdTaggerError> {
+        let side = self.input_dimension as usize;
+        let settings = WdTaggerSettings {
+            min_probability: 1.0,
+            max_tags: 0,
+            tags_to_exclude: Default::default(),
+        };
+        self.tags_from_input(Array4::zeros((1, side, side, 3)), &settings)
+            .map(drop)
     }
 
     pub fn input_dimension(&self) -> u32 {
@@ -441,5 +523,18 @@ mod tests {
         // Sorted descending, thresholded, rating excluded, 'd' excluded,
         // truncated to 2.
         assert_eq!(kept, vec![("a".to_string(), 0.9), ("c".to_string(), 0.8)]);
+    }
+}
+
+#[cfg(test)]
+mod gpu_choice_tests {
+    use super::gpu_wanted;
+
+    #[test]
+    fn the_variable_forces_the_cpu() {
+        assert!(gpu_wanted(None));
+        assert!(gpu_wanted(Some("".into())));
+        assert!(gpu_wanted(Some("0".into())));
+        assert!(!gpu_wanted(Some("1".into())));
     }
 }

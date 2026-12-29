@@ -40,5 +40,10 @@ ort = { version = "2.0.0-rc.15", features = ["download-binaries", "ndarray"] }
 ndarray = "0.17"
 csv = "1"
 
+# Windows: run the WD tagger on the GPU through DirectML. The ONNX Runtime
+# build downloaded on Windows already includes it.
+[target.'cfg(windows)'.dependencies]
+ort = { version = "2.0.0-rc.15", features = ["directml"] }
+
 [dev-dependencies]
 tempfile.workspace = true
