@@ -66,6 +66,10 @@ pub struct Settings {
     pub reopen_last_folder: bool,
     /// Also list the images in subfolders of the opened folder.
     pub include_subfolders: bool,
+    /// Keep the PC awake while a captioning or chain run is busy.
+    pub keep_awake_during_run: bool,
+    /// Turn the PC off (after a short delay) when a run finishes.
+    pub shutdown_after_run: bool,
     /// How many folder levels below the opened folder to include (0 = no limit).
     pub subfolder_depth: u32,
     /// Last prompt-template picker choices (target model, purpose,
@@ -277,6 +281,8 @@ impl Default for Settings {
             window_maximized: false,
             reopen_last_folder: true,
             include_subfolders: false,
+            keep_awake_during_run: false,
+            shutdown_after_run: false,
             subfolder_depth: 0,
             template_model: String::new(),
             template_purpose: String::new(),

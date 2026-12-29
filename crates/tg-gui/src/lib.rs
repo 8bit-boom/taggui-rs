@@ -11,6 +11,7 @@ mod extras;
 pub mod layout;
 pub mod logging;
 mod panels;
+mod power;
 pub mod presets;
 mod runner;
 mod settings_dialog;

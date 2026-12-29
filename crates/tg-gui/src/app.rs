@@ -1473,6 +1473,9 @@ impl Drop for TagGuiApp {
 impl eframe::App for TagGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         super::settings_dialog::apply_appearance(ctx, self);
+        super::power::set_keep_awake(
+            self.settings.keep_awake_during_run && (self.caption_running || self.chain.running),
+        );
         super::vllm_server::poll(self);
         if self.vllm.status == super::vllm_server::Status::Starting {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));

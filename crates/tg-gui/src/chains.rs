@@ -444,6 +444,9 @@ fn poll(app: &mut TagGuiApp) {
         ChainTransition::Finish => {
             app.chain.finish_run();
             app.log("Model chain finished.");
+            if !canceled && app.settings.shutdown_after_run {
+                app.request_shutdown_after_run();
+            }
         }
         ChainTransition::AskContinue => app.chain.confirm_continue = true,
         ChainTransition::NextStep => {

@@ -255,6 +255,17 @@ impl TagGuiApp {
         self.start_captioning();
     }
 
+    /// Starts the "turn the PC off after a run" shutdown and logs the outcome.
+    pub(crate) fn request_shutdown_after_run(&mut self) {
+        match crate::power::shutdown_after_delay() {
+            Ok(()) => self.log(format!(
+                "Turning the PC off in {} s. Run `shutdown /a` in a terminal to cancel.",
+                crate::power::SHUTDOWN_DELAY_SECONDS
+            )),
+            Err(error) => self.log(format!("Could not turn the PC off: {error}")),
+        }
+    }
+
     /// Ends the current run: joins workers, logs the summary, and emits
     /// the Python finish alert (log-only, skipped on cancel).
     pub(super) fn finish_caption_run(&mut self, completed: bool) {
@@ -298,6 +309,9 @@ impl TagGuiApp {
                 } else {
                     self.log("Captioning has finished.");
                 }
+            }
+            if !canceled && self.settings.shutdown_after_run {
+                self.request_shutdown_after_run();
             }
         } else if canceled {
             self.log(format!(

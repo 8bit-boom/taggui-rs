@@ -156,6 +156,27 @@ pub fn settings_window(ctx: &egui::Context, app: &mut TagGuiApp) {
                          The newest 5 backups are kept.",
                             );
                             ui.end_row();
+                            ui.label("");
+                            ui.checkbox(
+                                &mut settings.keep_awake_during_run,
+                                "Keep the PC awake while captioning",
+                            )
+                            .on_hover_text(
+                                "Stops Windows from sleeping while a captioning or model \
+                                 chain run is busy.",
+                            );
+                            ui.end_row();
+                            ui.label("");
+                            ui.checkbox(
+                                &mut settings.shutdown_after_run,
+                                "Turn off the PC when a run finishes",
+                            )
+                            .on_hover_text(
+                                "Windows only. Starts a shutdown 60 seconds after a run \
+                                 finishes without being canceled. Run `shutdown /a` in a \
+                                 terminal to cancel it.",
+                            );
+                            ui.end_row();
                             ui.label("UI scale");
                             let was_manual = settings.resolved_scale_mode() == "manual";
                             let mut manual = was_manual;
