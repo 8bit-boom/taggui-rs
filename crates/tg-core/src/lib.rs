@@ -30,6 +30,18 @@ pub fn scan_directory(
     file_formats: &str,
     tag_separator: &str,
 ) -> Result<Vec<image_entry::ImageEntry>, std::io::Error> {
+    scan_directory_with(directory_path, file_formats, tag_separator, false)
+}
+
+/// Like [`scan_directory`], and with `include_subfolders` also the images in
+/// subfolders (at any depth). Hidden folders (names starting with `.`) and
+/// symbolic links to folders are skipped, so a link cannot loop back.
+pub fn scan_directory_with(
+    directory_path: &std::path::Path,
+    file_formats: &str,
+    tag_separator: &str,
+    include_subfolders: bool,
+) -> Result<Vec<image_entry::ImageEntry>, std::io::Error> {
     let suffixes: Vec<String> = file_formats
         .split(',')
         .map(|format| format.trim().to_lowercase())
@@ -37,9 +49,49 @@ pub fn scan_directory(
         .collect();
     // First pass: collect the matching image paths (cheap directory work).
     let mut paths = Vec::new();
-    for dir_entry in std::fs::read_dir(directory_path)? {
+    collect_image_paths(directory_path, &suffixes, include_subfolders, &mut paths)?;
+    // Second pass: read the per-image metadata, in parallel for big folders.
+    // Dimensions come from the folder's cache when the file is unchanged.
+    let mut cache = dimcache::DimCache::load(directory_path);
+    let loaded = load_entries(paths, directory_path, tag_separator, &cache);
+    let mut entries = Vec::with_capacity(loaded.len());
+    for (entry, fresh) in loaded {
+        // Workers only report new readings; the cache is updated here, after
+        // the join, so no thread ever shares a mutable cache.
+        if let Some(fresh) = fresh {
+            if let Some(key) = cache_key(directory_path, &entry.path) {
+                cache.insert(&key, fresh.size, fresh.mtime, fresh.width, fresh.height);
+            }
+        }
+        entries.push(entry);
+    }
+    // A read-only folder cannot keep a cache; that is fine.
+    let _ = cache.save(directory_path);
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(entries)
+}
+
+/// Append the paths of the image files in `directory` (and, when
+/// `recursive`, in its subfolders) whose extension is in `suffixes`.
+fn collect_image_paths(
+    directory: &std::path::Path,
+    suffixes: &[String],
+    recursive: bool,
+    paths: &mut Vec<std::path::PathBuf>,
+) -> Result<(), std::io::Error> {
+    for dir_entry in std::fs::read_dir(directory)? {
         let dir_entry = dir_entry?;
         let path = dir_entry.path();
+        // `file_type` does not follow symbolic links.
+        if dir_entry.file_type()?.is_dir() {
+            let hidden = dir_entry.file_name().to_string_lossy().starts_with('.');
+            if recursive && !hidden {
+                // An unreadable subfolder is skipped, not an error for the
+                // whole scan.
+                let _ = collect_image_paths(&path, suffixes, recursive, paths);
+            }
+            continue;
+        }
         if !path.is_file() {
             continue;
         }
@@ -54,25 +106,19 @@ pub fn scan_directory(
         }
         paths.push(path);
     }
-    // Second pass: read the per-image metadata, in parallel for big folders.
-    // Dimensions come from the folder's cache when the file is unchanged.
-    let mut cache = dimcache::DimCache::load(directory_path);
-    let loaded = load_entries(paths, tag_separator, &cache);
-    let mut entries = Vec::with_capacity(loaded.len());
-    for (entry, fresh) in loaded {
-        // Workers only report new readings; the cache is updated here, after
-        // the join, so no thread ever shares a mutable cache.
-        if let Some(fresh) = fresh {
-            if let Some(name) = entry.path.file_name().and_then(|name| name.to_str()) {
-                cache.insert(name, fresh.size, fresh.mtime, fresh.width, fresh.height);
-            }
-        }
-        entries.push(entry);
-    }
-    // A read-only folder cannot keep a cache; that is fine.
-    let _ = cache.save(directory_path);
-    entries.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(entries)
+    Ok(())
+}
+
+/// The dimension-cache key of an image: its path relative to the scanned
+/// folder, with `/` separators. For a top-level image this is the plain file
+/// name, so existing caches keep working.
+fn cache_key(root: &std::path::Path, path: &std::path::Path) -> Option<String> {
+    let relative = path.strip_prefix(root).ok()?;
+    let parts: Vec<String> = relative
+        .components()
+        .map(|part| part.as_os_str().to_str().map(str::to_owned))
+        .collect::<Option<_>>()?;
+    Some(parts.join("/"))
 }
 
 /// Folders with fewer images than this are loaded sequentially; thread
@@ -99,6 +145,7 @@ struct FreshDimensions {
 /// worker propagates to the caller when joined.
 fn load_entries(
     paths: Vec<std::path::PathBuf>,
+    root: &std::path::Path,
     tag_separator: &str,
     cache: &dimcache::DimCache,
 ) -> Vec<(image_entry::ImageEntry, Option<FreshDimensions>)> {
@@ -109,7 +156,7 @@ fn load_entries(
     if paths.len() < PARALLEL_THRESHOLD || workers <= 1 {
         return paths
             .into_iter()
-            .map(|path| load_entry(path, tag_separator, cache))
+            .map(|path| load_entry(path, root, tag_separator, cache))
             .collect();
     }
 
@@ -128,7 +175,10 @@ fn load_entries(
                             let Some(path) = paths.get(index) else {
                                 break;
                             };
-                            local.push((index, load_entry(path.clone(), tag_separator, cache)));
+                            local.push((
+                                index,
+                                load_entry(path.clone(), root, tag_separator, cache),
+                            ));
                         }
                         local
                     })
@@ -152,14 +202,15 @@ fn load_entries(
 /// size, and the sidecar caption file's existence and tags.
 fn load_entry(
     path: std::path::PathBuf,
+    root: &std::path::Path,
     tag_separator: &str,
     cache: &dimcache::DimCache,
 ) -> (image_entry::ImageEntry, Option<FreshDimensions>) {
     let metadata = std::fs::metadata(&path).ok();
     let file_size = metadata.as_ref().map(|meta| meta.len());
     let mtime = metadata.as_ref().and_then(modified_secs);
-    let cached = match (file_size, mtime, path.file_name().and_then(|n| n.to_str())) {
-        (Some(size), Some(mtime), Some(name)) => cache.get(name, size, mtime),
+    let cached = match (file_size, mtime, cache_key(root, &path)) {
+        (Some(size), Some(mtime), Some(key)) => cache.get(&key, size, mtime),
         _ => None,
     };
     let mut fresh = None;
@@ -337,6 +388,40 @@ mod tests {
         assert_eq!(entries[1].path.file_name().unwrap(), "b.png");
         assert!(!entries[1].has_caption_file);
         assert!(entries[1].tags.is_empty());
+    }
+
+    #[test]
+    fn scan_includes_subfolders_only_when_asked() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("top.png"), b"x").unwrap();
+        std::fs::create_dir(root.path().join("sub")).unwrap();
+        std::fs::write(root.path().join("sub").join("inner.png"), b"x").unwrap();
+        std::fs::create_dir(root.path().join("sub").join("deeper")).unwrap();
+        std::fs::write(
+            root.path().join("sub").join("deeper").join("deep.png"),
+            b"x",
+        )
+        .unwrap();
+        std::fs::create_dir(root.path().join(".hidden")).unwrap();
+        std::fs::write(root.path().join(".hidden").join("skip.png"), b"x").unwrap();
+
+        let flat = scan_directory_with(root.path(), "png", ", ", false).unwrap();
+        assert_eq!(flat.len(), 1);
+        assert!(flat[0].path.ends_with("top.png"));
+
+        let deep = scan_directory_with(root.path(), "png", ", ", true).unwrap();
+        let names: Vec<_> = deep
+            .iter()
+            .map(|entry| entry.path.strip_prefix(root.path()).unwrap().to_path_buf())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                std::path::PathBuf::from("sub/deeper/deep.png"),
+                std::path::PathBuf::from("sub/inner.png"),
+                std::path::PathBuf::from("top.png"),
+            ]
+        );
     }
 
     #[test]

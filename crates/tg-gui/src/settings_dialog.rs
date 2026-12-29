@@ -91,6 +91,7 @@ pub fn settings_window(ctx: &egui::Context, app: &mut TagGuiApp) {
     }
     let mut open = true;
     let mut csv_changed = false;
+    let mut subfolders_changed = false;
     let effective = app.effective_zoom;
     let requested = app.requested_zoom;
     egui::Window::new("Settings")
@@ -144,6 +145,18 @@ pub fn settings_window(ctx: &egui::Context, app: &mut TagGuiApp) {
                             ui.end_row();
                             ui.label("Startup");
                             ui.checkbox(&mut settings.reopen_last_folder, "Reopen the last folder");
+                            ui.end_row();
+                            ui.label("Folders");
+                            subfolders_changed |= ui
+                                .checkbox(
+                                    &mut settings.include_subfolders,
+                                    "Include images in subfolders",
+                                )
+                                .on_hover_text(
+                                    "Also list images in subfolders of the opened folder. \
+                                     Hidden folders are skipped.",
+                                )
+                                .changed();
                             ui.end_row();
                             ui.label("Captions");
                             ui.checkbox(
@@ -273,6 +286,10 @@ pub fn settings_window(ctx: &egui::Context, app: &mut TagGuiApp) {
     if csv_changed {
         app.extras.autocomplete_loaded = false;
         app.extras.autocomplete = None;
+    }
+    if subfolders_changed && app.folder.is_some() {
+        // Rescan so the new setting shows at once; unsaved edits are flushed.
+        app.refresh_folder_images_after_convert();
     }
     if !open {
         app.settings_open = false;

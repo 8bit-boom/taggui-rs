@@ -590,10 +590,11 @@ impl TagGuiApp {
 
     /// Load a folder's images and sidecars (`ImageListModel.load_directory`).
     pub fn open_folder(&mut self, folder: PathBuf) {
-        match tg_core::scan_directory(
+        match tg_core::scan_directory_with(
             &folder,
             &self.settings.image_list_file_formats,
             &self.settings.effective_tag_separator(),
+            self.settings.include_subfolders,
         ) {
             Ok(images) => {
                 let count = images.len();
@@ -697,10 +698,11 @@ impl TagGuiApp {
                 &self.settings.effective_tag_separator(),
             );
         }
-        match tg_core::scan_directory(
+        match tg_core::scan_directory_with(
             &folder,
             &self.settings.image_list_file_formats,
             &self.settings.effective_tag_separator(),
+            self.settings.include_subfolders,
         ) {
             Ok(images) => {
                 let count = images.len();
@@ -715,10 +717,7 @@ impl TagGuiApp {
                 self.multi_selected.clear();
                 self.select_anchor = None;
                 self.apply_filter();
-                self.log(format!(
-                    "Converted: reloaded {count} images from {}",
-                    folder.display()
-                ));
+                self.log(format!("Reloaded {count} images from {}", folder.display()));
             }
             Err(error) => self.log(format!("Failed to reload folder: {error}")),
         }

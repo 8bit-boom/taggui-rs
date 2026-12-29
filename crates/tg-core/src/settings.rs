@@ -64,6 +64,8 @@ pub struct Settings {
     pub window_maximized: bool,
     /// Open the most recent folder automatically at startup.
     pub reopen_last_folder: bool,
+    /// Also list the images in subfolders of the opened folder.
+    pub include_subfolders: bool,
     /// Last prompt-template picker choices (target model, purpose,
     /// captioning model), by name, shared by the Auto-Captioner and the
     /// model-chain editor. Empty = first entry.
@@ -272,6 +274,7 @@ impl Default for Settings {
             window_size: None,
             window_maximized: false,
             reopen_last_folder: true,
+            include_subfolders: false,
             template_model: String::new(),
             template_purpose: String::new(),
             template_captioner: String::new(),
