@@ -88,7 +88,10 @@ fn push_line(log: &Arc<Mutex<VecDeque<String>>>, line: String) {
     log.push_back(line);
 }
 
-fn pipe_to_log<R: std::io::Read + Send + 'static>(reader: R, log: Arc<Mutex<VecDeque<String>>>) {
+pub(crate) fn pipe_to_log<R: std::io::Read + Send + 'static>(
+    reader: R,
+    log: Arc<Mutex<VecDeque<String>>>,
+) {
     thread::spawn(move || {
         for line in BufReader::new(reader).lines().map_while(Result::ok) {
             push_line(&log, line);

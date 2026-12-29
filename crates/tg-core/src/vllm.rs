@@ -33,6 +33,11 @@ impl ServerKind {
     }
 }
 
+/// Run inside WSL: start the first vLLM found, passing on the arguments.
+const FIND_VLLM: &str = "for v in $HOME/vllm/bin/vllm $HOME/.ndforge/vllm/bin/vllm vllm; \
+    do command -v $v >/dev/null && exec $v \"$@\"; done; \
+    echo vLLM was not found inside WSL; exit 127";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VllmSettings {
@@ -244,6 +249,43 @@ impl VllmSettings {
         Some((program.clone(), args))
     }
 
+    /// The command for the "vLLM (this PC)" backend: `vllm serve <model>`.
+    /// On Windows the default launcher (`vllm`) means "vLLM inside WSL",
+    /// found in the usual places there.
+    pub fn managed_command(
+        &self,
+        model: &str,
+        windows: bool,
+    ) -> Result<(String, Vec<String>), String> {
+        if model.trim().is_empty() {
+            return Err(
+                "Set the model (a Hugging Face repo id, e.g. Qwen/Qwen3-VL-4B-Instruct).".into(),
+            );
+        }
+        let mut settings = self.clone();
+        settings.kind = ServerKind::Vllm;
+        settings.model = model.trim().to_owned();
+        if windows && settings.command.trim() == "vllm" {
+            let (_, serve_args) = settings.build_command()?;
+            let mut args: Vec<String> = ["--exec", "bash", "-lc", FIND_VLLM, "vllm"]
+                .map(str::to_owned)
+                .to_vec();
+            args.extend(serve_args);
+            return Ok(("wsl".to_owned(), args));
+        }
+        settings.build_command()
+    }
+
+    /// The stop command that goes with [`Self::managed_command`].
+    pub fn managed_stop_command(&self, windows: bool) -> Option<(String, Vec<String>)> {
+        let mut settings = self.clone();
+        settings.kind = ServerKind::Vllm;
+        if windows && settings.command.trim() == "vllm" {
+            settings.command = "wsl".into();
+        }
+        settings.wsl_stop_command()
+    }
+
     /// The OpenAI-compatible base URL the launched server will answer on.
     pub fn base_url(&self) -> String {
         format!("http://127.0.0.1:{}/v1", self.port)
@@ -282,6 +324,22 @@ mod tests {
         settings.llama_command = "wsl llama-server".into();
         let (_, args) = settings.wsl_stop_command().unwrap();
         assert_eq!(args[3], "llama-server.*--port 8000( |$)");
+    }
+
+    #[test]
+    fn managed_command_runs_in_wsl_on_windows() {
+        let settings = VllmSettings::default();
+        let (program, args) = settings.managed_command("org/model", true).unwrap();
+        assert_eq!(program, "wsl");
+        assert_eq!(args[..3], ["--exec", "bash", "-lc"]);
+        assert_eq!(args[4..7], ["vllm", "serve", "org/model"]);
+        let (_, stop) = settings.managed_stop_command(true).unwrap();
+        assert_eq!(stop[..3], ["--exec", "pkill", "-f"]);
+
+        let (program, args) = settings.managed_command("org/model", false).unwrap();
+        assert_eq!((program.as_str(), args[0].as_str()), ("vllm", "serve"));
+        assert_eq!(settings.managed_stop_command(false), None);
+        assert!(settings.managed_command("  ", true).is_err());
     }
 
     #[test]

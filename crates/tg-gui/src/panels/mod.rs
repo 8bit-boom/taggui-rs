@@ -541,6 +541,7 @@ pub fn captioner_body(ui: &mut egui::Ui, app: &mut TagGuiApp) {
                     for backend in [
                         crate::app::CaptionBackend::RemoteApi,
                         crate::app::CaptionBackend::LocalGguf,
+                        crate::app::CaptionBackend::Vllm,
                         crate::app::CaptionBackend::WdTagger,
                     ] {
                         ui.selectable_value(&mut app.backend, backend, backend.as_str());
@@ -554,6 +555,9 @@ pub fn captioner_body(ui: &mut egui::Ui, app: &mut TagGuiApp) {
                 crate::app::CaptionBackend::RemoteApi => {
                     remote_api_settings(ui, app);
                     crate::vllm_server::panel(ui, app);
+                }
+                crate::app::CaptionBackend::Vllm => {
+                    vllm_settings(ui, app);
                 }
                 crate::app::CaptionBackend::LocalGguf => {
                     local_gguf_settings(ui, app);
@@ -632,26 +636,74 @@ fn remote_api_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
         hint_label(ui, "Model (blank = detect)", "Model name sent to the server. Leave blank to use the first model the server reports.");
         ui.add(egui::TextEdit::singleline(&mut app.api_model_name));
         ui.end_row();
-        hint_label(
-            ui,
-            "Parallel requests",
-            "How many images are sent to the server at once. vLLM and llama-server with several slots get faster with more (try 8 or 16); lower it if the server runs out of memory.",
-        );
-        ui.add(egui::DragValue::new(&mut app.batch_size).range(1..=64));
-        ui.end_row();
-        hint_label(
-            ui,
-            "Max image side (px)",
-            "Shrink the longest side of each image to this many pixels before sending it to the server (0 = send the original). Lowers upload size; the server still applies its own limits.",
-        );
-        ui.add(
-            egui::DragValue::new(&mut app.remote_max_side)
-                .range(0..=8192)
-                .speed(16),
-        );
-        ui.end_row();
+        server_request_rows(ui, app);
         generation_grid(ui, app);
     });
+    sampling_section(ui, app);
+    output_cleanup_section(ui, app);
+}
+
+fn server_request_rows(ui: &mut egui::Ui, app: &mut TagGuiApp) {
+    hint_label(
+        ui,
+        "Parallel requests",
+        "How many images are sent to the server at once. vLLM and llama-server with several slots get faster with more (try 8 or 16); lower it if the server runs out of memory.",
+    );
+    ui.add(egui::DragValue::new(&mut app.batch_size).range(1..=64));
+    ui.end_row();
+    hint_label(
+        ui,
+        "Max image side (px)",
+        "Shrink the longest side of each image to this many pixels before sending it to the server (0 = send the original). Lowers upload size; the server still applies its own limits.",
+    );
+    ui.add(
+        egui::DragValue::new(&mut app.remote_max_side)
+            .range(0..=8192)
+            .speed(16),
+    );
+    ui.end_row();
+}
+
+/// The "vLLM (this PC)" backend: just a model; the app runs the server.
+fn vllm_settings(ui: &mut egui::Ui, app: &mut TagGuiApp) {
+    if let Some(status) = crate::vllm_managed::starting_status() {
+        ui.colored_label(egui::Color32::YELLOW, status);
+    }
+    egui::Grid::new("vllm_backend_settings").show(ui, |ui| {
+        hint_label(
+            ui,
+            "Model",
+            "A Hugging Face model in its normal (not GGUF) format. vLLM downloads it on first use.",
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut app.vllm_model).hint_text("Qwen/Qwen3-VL-4B-Instruct"),
+        );
+        ui.end_row();
+        server_request_rows(ui, app);
+        generation_grid(ui, app);
+    });
+    egui::CollapsingHeader::new("vLLM setup")
+        .default_open(false)
+        .show(ui, |ui| {
+            let v = &mut app.settings.vllm;
+            egui::Grid::new("vllm_backend_setup").show(ui, |ui| {
+                hint_label(ui, "Launcher", "Leave as `vllm`: on Windows the app then finds vLLM inside WSL (~/vllm or ~/.ndforge/vllm). Or give the full command, e.g. wsl -d Ubuntu /home/you/env/bin/vllm");
+                ui.add(egui::TextEdit::singleline(&mut v.command));
+                ui.end_row();
+                hint_label(ui, "Port", "Local port the server uses.");
+                ui.add(egui::DragValue::new(&mut v.port).range(1..=65535));
+                ui.end_row();
+                hint_label(ui, "GPU memory use", "Share of the card's memory vLLM may take. Lower it if it fails to start.");
+                ui.add(egui::Slider::new(&mut v.gpu_memory_utilization, 0.1..=1.0));
+                ui.end_row();
+                hint_label(ui, "Max model length", "0 = the model's own. Lower it (e.g. 8192) if the model does not fit in memory.");
+                ui.add(egui::DragValue::new(&mut v.max_model_len).speed(256));
+                ui.end_row();
+                hint_label(ui, "Extra arguments", "Added to `vllm serve`.");
+                ui.add(egui::TextEdit::singleline(&mut v.extra_args));
+                ui.end_row();
+            });
+        });
     sampling_section(ui, app);
     output_cleanup_section(ui, app);
 }

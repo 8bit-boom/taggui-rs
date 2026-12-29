@@ -93,6 +93,7 @@ fn start_next_run(app: &mut TagGuiApp) {
             targets,
             keep_models_loaded: false,
             step_outputs: None,
+            vllm: &app.settings.vllm,
         },
         cancel,
         sender,

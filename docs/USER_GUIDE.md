@@ -661,6 +661,25 @@ that case use the **Remote API** backend with an up-to-date `llama-server`
 
 ## 15. Running your own server
 
+### vLLM (this PC)
+
+Choose **vLLM (this PC)** as the Auto-Captioner backend to have the app start
+vLLM, caption, and stop it again, with no server URL to fill in. It needs an
+NVIDIA card and, on Windows, vLLM installed inside WSL.
+
+1. Set **Model** to a Hugging Face model in its normal (not GGUF) format, such
+   as `Qwen/Qwen3-VL-4B-Instruct`.
+2. Run the Auto-Captioner. Loading the model takes minutes, and longer the first
+   time while it downloads. The panel shows the server's latest output.
+
+On Windows the app looks for vLLM in WSL at `~/vllm/bin/vllm`,
+`~/.ndforge/vllm/bin/vllm` and on the `PATH`. Under **vLLM setup** you can give
+another launcher, the port, how much GPU memory vLLM may take, the maximum
+model length and extra arguments. Model chain steps can use this backend too;
+consecutive steps with the same model keep it loaded.
+
+### A server you keep running
+
 In the **Remote API** backend, the **Launch local server** section starts a
 server for you and fills in the URL when it is ready. Choose the server type:
 

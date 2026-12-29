@@ -68,6 +68,7 @@ impl TagGuiApp {
                 targets,
                 keep_models_loaded: false,
                 step_outputs: None,
+                vllm: &self.settings.vllm,
             },
             self.caption_cancel.clone(),
             sender,

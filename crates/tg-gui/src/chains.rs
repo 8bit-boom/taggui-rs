@@ -129,6 +129,7 @@ impl ChainState {
         // loaded between them.
         tg_caption::local::release_cached_model();
         tg_caption::wd_tagger::release_cached_tagger();
+        crate::vllm_managed::release_idle();
         self.running = false;
         self.canceling = false;
         self.confirm_continue = false;
@@ -351,6 +352,10 @@ pub fn step_label(step: &CaptionSettings) -> String {
             .filter(|stem| !stem.is_empty())
             .unwrap_or_else(|| "local model".to_string()),
         "wd_tagger" => "WD tagger".to_string(),
+        "vllm" => match step.vllm_model.trim().rsplit('/').next() {
+            Some(name) if !name.is_empty() => name.to_string(),
+            _ => "vLLM".to_string(),
+        },
         _ => {
             if step.api_model_name.trim().is_empty() {
                 "remote API".to_string()
@@ -550,6 +555,7 @@ fn start_step(app: &mut TagGuiApp) {
             // Reuse the loaded model for the next step; the last step frees it.
             keep_models_loaded: state.step_index + 1 < state.steps.len(),
             step_outputs: Some(step_outputs),
+            vllm: &app.settings.vllm,
         },
         cancel,
         sender,
@@ -1535,6 +1541,9 @@ pub fn window(ctx: &egui::Context, app: &mut TagGuiApp) {
                 // Overall progress across all steps.
                 let overall = (app.chain.step_index * total + done) as f32
                     / (step_count.max(1) * total) as f32;
+                if let Some(status) = crate::vllm_managed::starting_status() {
+                    ui.colored_label(egui::Color32::YELLOW, status);
+                }
                 ui.add(egui::ProgressBar::new(overall).text(text));
             }
             if !app.chain.console.is_empty() {

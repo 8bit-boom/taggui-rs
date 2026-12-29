@@ -129,6 +129,8 @@ pub struct CaptionSettings {
     pub api_base_url: String,
     pub api_key: String,
     pub api_model_name: String,
+    /// "vLLM (this PC)": the Hugging Face model it loads.
+    pub vllm_model: String,
     pub prompt: String,
     pub batch_size: usize,
     pub max_tokens: u32,
@@ -218,6 +220,7 @@ impl Default for CaptionSettings {
             api_base_url: String::from("http://127.0.0.1:8000/v1"),
             api_key: String::new(),
             api_model_name: String::new(),
+            vllm_model: String::new(),
             prompt: String::from("Describe this image in detail."),
             batch_size: 4,
             max_tokens: 300,

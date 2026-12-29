@@ -113,6 +113,8 @@ struct LoadedViewerImage {
 pub enum CaptionBackend {
     RemoteApi,
     LocalGguf,
+    /// vLLM started and stopped by the app for each run.
+    Vllm,
     WdTagger,
 }
 
@@ -121,6 +123,7 @@ impl CaptionBackend {
         match self {
             Self::RemoteApi => "Remote API (vLLM / SGLang)",
             Self::LocalGguf => "Local GGUF model",
+            Self::Vllm => "vLLM (this PC)",
             Self::WdTagger => "WD Tagger (ONNX)",
         }
     }
@@ -140,6 +143,8 @@ pub struct TagGuiApp {
     pub grid_view: bool,
     pub settings_open: bool,
     pub vllm: crate::vllm_server::VllmServer,
+    /// Model id for the "vLLM (this PC)" backend.
+    pub vllm_model: String,
     /// Prompt template picker selections (model, purpose, captioner).
     pub template_pick: (usize, usize, usize),
     /// Lazily-built CLIP tokenizer for the editor's token counter.
@@ -389,6 +394,7 @@ impl TagGuiApp {
             grid_view: false,
             settings_open: false,
             vllm: Default::default(),
+            vllm_model: String::new(),
             template_pick,
             token_counter: None,
             tag_list: Default::default(),
@@ -1585,6 +1591,7 @@ impl eframe::App for TagGuiApp {
         super::chains::stop_run(self);
         self.save_caption_progress_on_exit();
         self.vllm.stop();
+        super::vllm_managed::release();
         super::presets::remember_model_settings(self);
         self.settings.last_caption_form = Some(super::presets::capture_caption_settings(self));
         self.settings.show_presets = self.show_presets;

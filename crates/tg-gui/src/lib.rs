@@ -16,4 +16,5 @@ pub mod presets;
 mod runner;
 mod settings_dialog;
 mod tag_list;
+mod vllm_managed;
 mod vllm_server;

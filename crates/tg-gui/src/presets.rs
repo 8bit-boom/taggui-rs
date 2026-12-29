@@ -404,11 +404,13 @@ pub fn capture_caption_settings(app: &crate::app::TagGuiApp) -> CaptionSettings 
         backend: match app.backend {
             CaptionBackend::RemoteApi => "remote".to_string(),
             CaptionBackend::LocalGguf => "local".to_string(),
+            CaptionBackend::Vllm => "vllm".to_string(),
             CaptionBackend::WdTagger => "wd_tagger".to_string(),
         },
         api_base_url: app.api_base_url.clone(),
         api_key: app.api_key.clone(),
         api_model_name: app.api_model_name.clone(),
+        vllm_model: app.vllm_model.clone(),
         prompt: app.caption_prompt.clone(),
         batch_size: app.batch_size,
         max_tokens: app.max_tokens,
@@ -451,6 +453,7 @@ fn backend_key(backend: crate::app::CaptionBackend) -> &'static str {
     match backend {
         crate::app::CaptionBackend::RemoteApi => "remote",
         crate::app::CaptionBackend::LocalGguf => "local",
+        crate::app::CaptionBackend::Vllm => "vllm",
         crate::app::CaptionBackend::WdTagger => "wd_tagger",
     }
 }
@@ -489,6 +492,7 @@ pub fn model_key(app: &crate::app::TagGuiApp) -> Option<String> {
     let key = match app.backend {
         CaptionBackend::LocalGguf => format!("local:{}", app.local_model_path.trim()),
         CaptionBackend::WdTagger => format!("wd:{}", app.wd_model_path.trim()),
+        CaptionBackend::Vllm => format!("vllm:{}", app.vllm_model.trim()),
         CaptionBackend::RemoteApi => format!(
             "remote:{}|{}",
             app.api_base_url.trim().trim_end_matches('/'),
@@ -517,6 +521,7 @@ fn apply_model_snapshot(app: &mut crate::app::TagGuiApp, saved: &CaptionSettings
         api_base_url: current.api_base_url,
         api_key: current.api_key,
         api_model_name: current.api_model_name,
+        vllm_model: current.vllm_model,
         local_model_path: current.local_model_path,
         local_mmproj_path: current.local_mmproj_path,
         wd_model_path: current.wd_model_path,
@@ -577,12 +582,14 @@ pub fn apply_caption_settings(app: &mut crate::app::TagGuiApp, saved: &CaptionSe
     use crate::app::CaptionBackend;
     app.backend = match saved.backend.as_str() {
         "local" => CaptionBackend::LocalGguf,
+        "vllm" => CaptionBackend::Vllm,
         "wd_tagger" => CaptionBackend::WdTagger,
         _ => CaptionBackend::RemoteApi,
     };
     app.api_base_url = saved.api_base_url.clone();
     app.api_key = saved.api_key.clone();
     app.api_model_name = saved.api_model_name.clone();
+    app.vllm_model = saved.vllm_model.clone();
     app.caption_prompt = saved.prompt.clone();
     app.batch_size = saved.batch_size;
     app.max_tokens = saved.max_tokens;

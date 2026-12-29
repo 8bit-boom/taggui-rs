@@ -18,6 +18,7 @@ use tg_caption::wd_tagger::{preprocess_image, WdTaggerSettings};
 use tg_core::postprocess::{validate_caption, PostProcess};
 use tg_core::prompt_vars::StepOutput;
 use tg_core::settings::CaptionSettings;
+use tg_core::vllm::VllmSettings;
 
 use crate::app::CaptionResult;
 
@@ -35,6 +36,8 @@ pub struct RunOptions<'a> {
     /// Earlier model-chain steps' captions per image, for `{step1}`,
     /// `{previous}`, `{captions}` ... in the prompt. `None` outside chains.
     pub step_outputs: Option<Arc<HashMap<PathBuf, Vec<StepOutput>>>>,
+    /// Launcher settings for the "vLLM (this PC)" backend.
+    pub vllm: &'a VllmSettings,
 }
 
 pub struct RunStart {
@@ -120,6 +123,94 @@ fn finish_caption(
     Ok(caption)
 }
 
+/// Everything the request threads need, so that "vLLM (this PC)" can start
+/// them after its server is up.
+struct RequestRun {
+    targets: Vec<(usize, PathBuf)>,
+    cancel: Arc<AtomicBool>,
+    sender: Sender<CaptionResult>,
+    prompt: String,
+    separator: String,
+    post: PostProcess,
+    step_outputs: Option<Arc<HashMap<PathBuf, Vec<StepOutput>>>>,
+    input_steps: Vec<u32>,
+    input_trust: Vec<(u32, u8)>,
+    validate: bool,
+    batch_size: usize,
+    params: GenerationParams,
+}
+
+impl RequestRun {
+    /// One thread per parallel request, all taking images from one queue.
+    fn spawn(self, config: EndpointConfig) -> Vec<JoinHandle<()>> {
+        let cancel = self.cancel;
+        let sender = self.sender;
+        let prompt = self.prompt;
+        let post = self.post;
+        let step_outputs = self.step_outputs;
+        let input_steps = self.input_steps;
+        let input_trust = self.input_trust;
+        let validate = self.validate;
+        let separator = self.separator;
+        let queue = Arc::new(Mutex::new(VecDeque::from(self.targets)));
+        let batch_size = self.batch_size;
+        let params = Arc::new(self.params);
+        (0..batch_size)
+            .map(|_| {
+                let queue = queue.clone();
+                let cancel = cancel.clone();
+                let sender = sender.clone();
+                let config = config.clone();
+                let params = params.clone();
+                let prompt = prompt.clone();
+                let separator = separator.clone();
+                let post = post.clone();
+                let step_outputs = step_outputs.clone();
+                let input_steps = input_steps.clone();
+                let input_trust = input_trust.clone();
+                std::thread::spawn(move || loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let Some((index, path)) = queue.lock().unwrap().pop_front() else {
+                        return;
+                    };
+                    let started = std::time::Instant::now();
+                    let prompt = image_prompt(
+                        &prompt,
+                        &path,
+                        &separator,
+                        step_outputs.as_deref(),
+                        &input_steps,
+                        &input_trust,
+                    );
+                    let (caption, error) =
+                        match caption_image_with_retry(&config, &path, &prompt, &params, &cancel) {
+                            Ok(caption) => match finish_caption(
+                                &path,
+                                caption,
+                                params.keep_thinking && !params.disable_thinking,
+                                false,
+                                validate,
+                                &post,
+                            ) {
+                                Ok(caption) => (Some(caption), None),
+                                Err(error) => (None, Some(error)),
+                            },
+                            Err(error) => (None, Some(error.to_string())),
+                        };
+                    let _ = sender.send(CaptionResult {
+                        index,
+                        caption,
+                        error,
+                        elapsed_seconds: started.elapsed().as_secs_f64(),
+                    });
+                })
+            })
+            .collect()
+    }
+}
+
 pub fn spawn_caption_run(
     options: RunOptions<'_>,
     cancel: Arc<AtomicBool>,
@@ -164,6 +255,22 @@ pub fn spawn_caption_run(
         .iter()
         .map(|t| (t.step, t.level))
         .collect();
+    let separator = options.tag_separator.to_owned();
+    let batch_size = settings.batch_size.clamp(1, 64);
+    let requests = |targets| RequestRun {
+        targets,
+        cancel: cancel.clone(),
+        sender: sender.clone(),
+        prompt: prompt.clone(),
+        separator: separator.clone(),
+        post: post.clone(),
+        step_outputs: step_outputs.clone(),
+        input_steps: input_steps.clone(),
+        input_trust: input_trust.clone(),
+        validate,
+        batch_size,
+        params: params.clone(),
+    };
     let mut log_lines = Vec::new();
     let workers: Vec<JoinHandle<()>> = match settings.backend.as_str() {
         "local" => {
@@ -232,6 +339,7 @@ pub fn spawn_caption_run(
             let keep_thinking = params.keep_thinking && !params.disable_thinking;
             let keep_models_loaded = options.keep_models_loaded;
             tg_caption::wd_tagger::release_cached_tagger();
+            crate::vllm_managed::release_idle();
             log_lines.extend(
                 cpu_run_notice(
                     tg_caption::gpu::gpu_supported_build(),
@@ -329,6 +437,7 @@ pub fn spawn_caption_run(
             let separator = options.tag_separator.to_owned();
             let keep_models_loaded = options.keep_models_loaded;
             local::release_cached_model();
+            crate::vllm_managed::release_idle();
             vec![std::thread::spawn(move || {
                 let outcome = tg_caption::wd_tagger::with_cached_tagger(
                     Path::new(&model_path),
@@ -380,6 +489,42 @@ pub fn spawn_caption_run(
                 }
             })]
         }
+        "vllm" => {
+            let server = options.vllm.clone();
+            let model = settings.vllm_model.trim().to_owned();
+            // Report a missing model before anything starts.
+            server.managed_command(&model, cfg!(windows))?;
+            local::release_cached_model();
+            tg_caption::wd_tagger::release_cached_tagger();
+            let keep_models_loaded = options.keep_models_loaded;
+            log_lines.push(format!(
+                "Captioning with vLLM ({model}) on {} images",
+                targets.len()
+            ));
+            let requests = requests(targets);
+            let lease = crate::vllm_managed::lease();
+            vec![std::thread::spawn(
+                move || match crate::vllm_managed::ensure(&server, &model, &requests.cancel) {
+                    Ok(config) => {
+                        for worker in requests.spawn(config) {
+                            let _ = worker.join();
+                        }
+                        drop(lease);
+                        if !keep_models_loaded || cancel.load(Ordering::Relaxed) {
+                            crate::vllm_managed::release_idle();
+                        }
+                    }
+                    Err(message) => {
+                        let _ = sender.send(CaptionResult {
+                            index: usize::MAX,
+                            caption: None,
+                            error: Some(message),
+                            elapsed_seconds: 0.0,
+                        });
+                    }
+                },
+            )]
+        }
         _ => {
             local::release_cached_model();
             tg_caption::wd_tagger::release_cached_tagger();
@@ -397,64 +542,8 @@ pub fn spawn_caption_run(
                 "Captioning with {model} on {} images",
                 targets.len()
             ));
-            let separator = options.tag_separator.to_owned();
-            let queue = Arc::new(Mutex::new(VecDeque::from(targets)));
-            let batch_size = settings.batch_size.clamp(1, 64);
-            let params = Arc::new(params);
-            (0..batch_size)
-                .map(|_| {
-                    let queue = queue.clone();
-                    let cancel = cancel.clone();
-                    let sender = sender.clone();
-                    let config = config.clone();
-                    let params = params.clone();
-                    let prompt = prompt.clone();
-                    let separator = separator.clone();
-                    let post = post.clone();
-                    let step_outputs = step_outputs.clone();
-                    let input_steps = input_steps.clone();
-                    let input_trust = input_trust.clone();
-                    std::thread::spawn(move || loop {
-                        if cancel.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        let Some((index, path)) = queue.lock().unwrap().pop_front() else {
-                            return;
-                        };
-                        let started = std::time::Instant::now();
-                        let prompt = image_prompt(
-                            &prompt,
-                            &path,
-                            &separator,
-                            step_outputs.as_deref(),
-                            &input_steps,
-                            &input_trust,
-                        );
-                        let (caption, error) = match caption_image_with_retry(
-                            &config, &path, &prompt, &params, &cancel,
-                        ) {
-                            Ok(caption) => match finish_caption(
-                                &path,
-                                caption,
-                                params.keep_thinking && !params.disable_thinking,
-                                false,
-                                validate,
-                                &post,
-                            ) {
-                                Ok(caption) => (Some(caption), None),
-                                Err(error) => (None, Some(error)),
-                            },
-                            Err(error) => (None, Some(error.to_string())),
-                        };
-                        let _ = sender.send(CaptionResult {
-                            index,
-                            caption,
-                            error,
-                            elapsed_seconds: started.elapsed().as_secs_f64(),
-                        });
-                    })
-                })
-                .collect()
+            crate::vllm_managed::release_idle();
+            requests(targets).spawn(config)
         }
     };
     Ok(RunStart { workers, log_lines })

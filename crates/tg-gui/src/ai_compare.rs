@@ -197,6 +197,7 @@ fn start_candidate_run(app: &mut TagGuiApp) {
             targets,
             keep_models_loaded: false,
             step_outputs: None,
+            vllm: &app.settings.vllm,
         },
         cancel,
         sender,
