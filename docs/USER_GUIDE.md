@@ -225,6 +225,14 @@ The **Dataset** panel at the bottom works on the whole folder:
 * **Export...**: write the dataset to a file. Choose the scope (all, visible,
   selected) and the format: CSV, JSON, JSONL, tag-frequency CSV, or a file
   list.
+* **Export training dataset...**: for fine-tuning a vision model with
+  [Unsloth](https://unsloth.ai/docs/basics/vision-fine-tuning). Choose an empty
+  folder outside the open one. It gets copies of the captioned images in the
+  chosen scope (`images/`), `dataset.jsonl` with one example per image (your
+  *Instruction* as the question, the caption as the answer), and
+  `load_dataset.py`. In a training script,
+  `from load_dataset import load_dataset` then `load_dataset()` gives the rows
+  Unsloth's vision trainer takes.
 
 All of these can be undone with **Ctrl+Z**.
 

@@ -171,6 +171,8 @@ pub struct ExtrasState {
     /// 0 = all images, 1 = filtered images, 2 = selected images.
     pub export_scope: usize,
     pub export_format: usize,
+    /// The question each training example asks about its image.
+    pub training_instruction: String,
     /// Detailed statistics snapshot (refreshed on demand: it tokenizes
     /// every caption).
     pub detailed: Option<tg_core::stats::DetailedStats>,
@@ -426,6 +428,31 @@ pub fn extras_panel(
                                     );
                                 }
                             });
+                            ui.horizontal(|ui| {
+                                if extras.training_instruction.is_empty() {
+                                    extras.training_instruction =
+                                        String::from("Describe this image.");
+                                }
+                                if ui
+                                    .button("Export training dataset...")
+                                    .on_hover_text(
+                                        "For fine-tuning a vision model with Unsloth: copies \
+                                         the captioned images in the scope above into a folder, \
+                                         with dataset.jsonl and a loader script.",
+                                    )
+                                    .clicked()
+                                {
+                                    extras.export_message = run_training_export(
+                                        app,
+                                        extras.export_scope,
+                                        &extras.training_instruction,
+                                    );
+                                }
+                                ui.label("Instruction");
+                                ui.add(egui::TextEdit::singleline(
+                                    &mut extras.training_instruction,
+                                ));
+                            });
                             if !extras.export_message.is_empty() {
                                 ui.label(&extras.export_message);
                             }
@@ -478,12 +505,48 @@ const EXPORT_SCOPES: [&str; 3] = ["All images", "Filtered images", "Selected ima
 
 /// Export dialog workflow (`ExportDatasetDialog.export`): pick a
 /// destination, render the chosen format for the images in scope.
-fn run_export(app: &mut crate::app::TagGuiApp, scope: usize, format: ExportFormat) -> String {
-    let indices: Vec<usize> = match scope {
+fn scope_indices(app: &crate::app::TagGuiApp, scope: usize) -> Vec<usize> {
+    match scope {
         0 => (0..app.images.len()).collect(),
         1 => app.visible_indices.clone(),
         _ => app.selection_targets(),
+    }
+}
+
+fn run_training_export(app: &mut crate::app::TagGuiApp, scope: usize, instruction: &str) -> String {
+    let Some(root) = app.folder.clone() else {
+        return String::from("Open a folder first.");
     };
+    let Some(destination) = rfd::FileDialog::new()
+        .set_title("Choose an empty folder for the training dataset")
+        .pick_folder()
+    else {
+        return String::new();
+    };
+    // Copies inside the open folder would show up as more images.
+    if destination.starts_with(&root) {
+        return String::from("Choose a folder outside the one that is open.");
+    }
+    let indices = scope_indices(app, scope);
+    let images: Vec<&tg_core::image_entry::ImageEntry> =
+        indices.iter().map(|&i| &app.images[i]).collect();
+    let separator = app.settings.effective_tag_separator();
+    let message =
+        match export::unsloth(&images, &separator, instruction.trim(), &root, &destination) {
+            Ok(done) => format!(
+                "Exported {} images to {} ({} without a caption left out).",
+                done.written,
+                destination.display(),
+                done.uncaptioned
+            ),
+            Err(error) => format!("Training export failed: {error}"),
+        };
+    app.log(message.clone());
+    message
+}
+
+fn run_export(app: &mut crate::app::TagGuiApp, scope: usize, format: ExportFormat) -> String {
+    let indices = scope_indices(app, scope);
     let images: Vec<&tg_core::image_entry::ImageEntry> =
         indices.iter().map(|&i| &app.images[i]).collect();
     let mut dialog = rfd::FileDialog::new()

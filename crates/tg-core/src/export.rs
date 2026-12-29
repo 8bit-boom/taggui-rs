@@ -2,7 +2,8 @@
 //! function renders the file content for a slice of images; the GUI picks
 //! the scope and destination.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::Path;
 
 use crate::image_entry::ImageEntry;
@@ -192,6 +193,109 @@ pub fn file_list(images: &[&ImageEntry]) -> String {
         .collect()
 }
 
+/// Reads the exported folder into the rows Unsloth's vision trainer takes.
+const UNSLOTH_LOADER: &str = r#""""Load this folder for Unsloth vision fine-tuning.
+
+    from load_dataset import load_dataset
+    converted_dataset = load_dataset()
+"""
+import json
+import pathlib
+
+from PIL import Image, ImageOps
+
+
+def load_dataset(folder=pathlib.Path(__file__).parent):
+    folder = pathlib.Path(folder)
+    rows = []
+    with open(folder / "dataset.jsonl", encoding="utf-8") as lines:
+        for line in lines:
+            row = json.loads(line)
+            for message in row["messages"]:
+                for part in message["content"]:
+                    if part["type"] == "image":
+                        image = Image.open(folder / part["image"])
+                        part["image"] = ImageOps.exif_transpose(image).convert("RGB")
+            rows.append(row)
+    return rows
+"#;
+
+/// What [`unsloth`] wrote.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TrainingExport {
+    pub written: usize,
+    /// Images left out because they have no caption.
+    pub uncaptioned: usize,
+}
+
+/// A name for `path` in the flat `images` folder that no earlier image
+/// took, ignoring case (Windows). Subfolders become part of the name.
+fn flat_name(path: &Path, root: &Path, taken: &mut HashSet<String>) -> String {
+    let relative = path
+        .strip_prefix(root)
+        .ok()
+        .unwrap_or_else(|| Path::new(path.file_name().unwrap_or_default()));
+    let name = relative.to_string_lossy().replace(['/', '\\'], "_");
+    let mut candidate = name.clone();
+    let mut number = 1;
+    while !taken.insert(candidate.to_lowercase()) {
+        number += 1;
+        candidate = format!("{number}_{name}");
+    }
+    candidate
+}
+
+/// Write a vision fine-tuning dataset for Unsloth into `destination`:
+/// copies of the captioned images in `images/`, one chat row per image in
+/// `dataset.jsonl`, and `load_dataset.py` to read them. Nothing that is
+/// already there is overwritten.
+pub fn unsloth(
+    images: &[&ImageEntry],
+    separator: &str,
+    instruction: &str,
+    root: &Path,
+    destination: &Path,
+) -> Result<TrainingExport, String> {
+    let folder = destination.join("images");
+    let dataset = destination.join("dataset.jsonl");
+    let loader = destination.join("load_dataset.py");
+    if let Some(existing) = [&folder, &dataset, &loader]
+        .into_iter()
+        .find(|p| p.exists())
+    {
+        return Err(format!(
+            "{} already exists. Choose an empty folder.",
+            existing.display()
+        ));
+    }
+    let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+    fs::create_dir_all(&folder).map_err(|error| failed(&folder, error))?;
+    let mut done = TrainingExport::default();
+    let mut taken = HashSet::new();
+    let mut rows = String::new();
+    for image in images {
+        let caption = image.tags.join(separator);
+        if caption.trim().is_empty() {
+            done.uncaptioned += 1;
+            continue;
+        }
+        let name = flat_name(&image.path, root, &mut taken);
+        fs::copy(&image.path, folder.join(&name)).map_err(|error| failed(&image.path, error))?;
+        rows.push_str(&format!(
+            "{{\"messages\": [{{\"role\": \"user\", \"content\": [\
+             {{\"type\": \"text\", \"text\": {}}}, {{\"type\": \"image\", \"image\": {}}}]}}, \
+             {{\"role\": \"assistant\", \"content\": [{{\"type\": \"text\", \"text\": {}}}]}}]}}\n",
+            json_string(instruction),
+            json_string(&format!("images/{name}")),
+            json_string(&caption)
+        ));
+        done.written += 1;
+    }
+    fs::write(&dataset, rows).map_err(|error| failed(&dataset, error))?;
+    fs::write(&loader, UNSLOTH_LOADER).map_err(|error| failed(&loader, error))?;
+    Ok(done)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +345,55 @@ mod tests {
             out,
             "{\"file_name\": \"sub/a.png\", \"text\": \"t\"}\n{\"file_name\": \"b.png\", \"text\": \"u\"}\n"
         );
+    }
+
+    #[test]
+    fn unsloth_folder_has_images_rows_and_loader() {
+        let source = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        std::fs::create_dir(source.path().join("sub")).unwrap();
+        let paths = ["a.png", "sub/a.png", "sub_a.png", "none.png"];
+        let entries: Vec<ImageEntry> = paths
+            .iter()
+            .map(|name| {
+                let path = source.path().join(name);
+                std::fs::write(&path, name).unwrap();
+                let tags: &[&str] = if *name == "none.png" {
+                    &[]
+                } else {
+                    &["a \"cat\"", "indoors"]
+                };
+                entry(path.to_str().unwrap(), tags, None)
+            })
+            .collect();
+        let images: Vec<&ImageEntry> = entries.iter().collect();
+        let done = unsloth(&images, ", ", "Describe.", source.path(), out.path()).unwrap();
+        assert_eq!((done.written, done.uncaptioned), (3, 1));
+
+        let rows = std::fs::read_to_string(out.path().join("dataset.jsonl")).unwrap();
+        let rows: Vec<serde_json::Value> = rows
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let messages = &rows[0]["messages"];
+        assert_eq!(messages[0]["content"][0]["text"], "Describe.");
+        assert_eq!(messages[1]["content"][0]["text"], "a \"cat\", indoors");
+        let names: Vec<&str> = rows
+            .iter()
+            .map(|row| row["messages"][0]["content"][1]["image"].as_str().unwrap())
+            .collect();
+        // The third name would collide with the flattened second one.
+        assert_eq!(
+            names,
+            ["images/a.png", "images/sub_a.png", "images/2_sub_a.png"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.path().join(names[2])).unwrap(),
+            "sub_a.png"
+        );
+        assert!(out.path().join("load_dataset.py").is_file());
+        // A second export does not overwrite the first.
+        assert!(unsloth(&images, ", ", "x", source.path(), out.path()).is_err());
     }
 
     #[test]
